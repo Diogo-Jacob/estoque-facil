@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import jsPDF from 'jspdf'
 import {
   BarChart,
   Bar,
@@ -68,6 +67,20 @@ const ESTILOS_GRAFICOS = `
   .ef-dark .efr-report .recharts-cartesian-grid line { stroke: var(--efr-grid) !important; }
   .ef-dark .efr-report .recharts-label-list text { fill: var(--efr-axis) !important; }
   .ef-dark .efr-report .recharts-bar-background-rectangle { fill: var(--efr-track) !important; }
+  .efr-preview-overlay{position:fixed;inset:0;z-index:20000;background:rgba(10,20,39,.72);padding:20px;display:flex;justify-content:center;align-items:center}
+  .efr-preview-panel{display:flex;flex-direction:column;max-height:95dvh;height:min(850px,95dvh);width:min(1180px,100%);background:white;border-radius:17px;overflow:hidden;box-shadow:0 30px 90px rgba(0,0,0,.3);color:#172744}
+  .efr-preview-header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:18px 22px;border-bottom:1px solid #e6ecf5;background:#fff}
+  .efr-preview-header strong{font-size:17px}.efr-preview-header p{margin:4px 0 0;font-size:12px;color:#728199}
+  .efr-preview-close{border:1px solid #d5dfed;width:36px;height:36px;border-radius:10px;font-size:26px;line-height:1;color:#475569}
+  .efr-preview-layout{display:grid;grid-template-columns:245px minmax(0,1fr);flex:1;min-height:0}
+  .efr-preview-aside{padding:26px 22px;border-right:1px solid #e6ecf5;overflow:auto;background:#fff}
+  .efr-preview-eyebrow{color:#2f5ff0;letter-spacing:1px;font-size:10px;font-weight:800}
+  .efr-preview-aside h3{font-size:17px;line-height:1.4;margin:15px 0 10px;font-weight:800;color:#172744}
+  .efr-preview-aside p{color:#708099;font-size:12px;line-height:1.8;margin:8px 0 18px}
+  .efr-preview-tag{display:inline-block;padding:8px 11px;background:#f1f4fa;color:#5d6f8c;border-radius:7px;font-size:11px;margin-bottom:14px}
+  .efr-preview-print{display:block;width:100%;padding:13px 12px;background:#315cf5;color:white;border-radius:9px;font-size:12px;font-weight:800}
+  .efr-preview-body{background:#eff2f8;padding:20px;overflow:hidden;min-width:0}.efr-preview-body iframe{width:100%;height:100%;border:0;background:white;border-radius:5px;box-shadow:0 5px 24px #1c2e501a}
+  @media(max-width:760px){.efr-preview-overlay{padding:0}.efr-preview-panel{height:100dvh;max-height:100dvh;border-radius:0}.efr-preview-header{padding:12px 15px}.efr-preview-layout{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}.efr-preview-aside{padding:11px 14px;display:flex;align-items:center;gap:11px;border-right:0;border-bottom:1px solid #e6ecf5}.efr-preview-aside h3,.efr-preview-aside>p,.efr-preview-eyebrow,.efr-preview-tag{display:none}.efr-preview-print{width:100%;max-width:none}.efr-preview-body{padding:8px}}
 `
 
 function GraficoRoscaCanais({ distribuicaoCanais, totalUnidadesCanais }) {
@@ -153,7 +166,8 @@ function RelatoriosConteudo({ empresaAtiva }) {
   const [outrasReceitas, setOutrasReceitas] = useState(null)
   const [erroOutrasReceitas, setErroOutrasReceitas] = useState('')
   const [carregandoRelatorio, setCarregandoRelatorio] = useState(false)
-  const [gerandoPdf, setGerandoPdf] = useState(false)
+  const [visualizarRelatorio, setVisualizarRelatorio] = useState(false)
+  const iframeRelatorio = useRef(null)
   const consultaAtual = useRef(0)
   const empresaId = empresaAtiva?.id
   const empresaEhDega = empresaAtiva?.nome?.trim().toLowerCase() === 'dega'
@@ -465,10 +479,6 @@ function RelatoriosConteudo({ empresaAtiva }) {
     (item) => item.estoqueAtual < item.estoqueMinimo
   )
 
-  const produtoMaisVendido = [...relatorioPorProduto].sort(
-    (a, b) => b.saidas - a.saidas
-  )[0]
-
   const dadosGraficoMaisVendidos = relatorioPorProduto
     .filter((item) => item.saidas > 0)
     .sort((a, b) => b.saidas - a.saidas)
@@ -574,405 +584,155 @@ function RelatoriosConteudo({ empresaAtiva }) {
     cor: coresCanais[index % coresCanais.length],
   }))
 
-  function gerarPdfRelatorio() {
-    const pdf = new jsPDF('p', 'mm', 'a4')
+  // O documento é HTML/CSS A4: a visualização e o PDF impresso usam o MESMO layout.
+  // Os dados são os mesmos do painel, sem consultas adicionais ou dados de exemplo.
+  function criarDocumentoRelatorio() {
+    const escapar = (valor) => String(valor ?? '').replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    })[c])
+    const numero = (valor) => formatarQuantidade(valor)
+    const dinheiro = (valor) => formatarMoeda(valor)
+    const metrica = (rotulo, valor, destaque = false, detalhe = '') => `
+      <div class="metric ${destaque ? 'metric-primary' : ''}">
+        <span>${escapar(rotulo)}</span><strong>${escapar(valor)}</strong>
+        ${detalhe ? `<small>${escapar(detalhe)}</small>` : ''}
+      </div>`
+    const tituloPeriodo = dataInicial.slice(0, 7) === dataFinal.slice(0, 7)
+      ? new Date(`${dataInicial.slice(0, 7)}-15T12:00:00`).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })
+      : 'período selecionado'
+    const resumo = empresaEhDega
+      ? [
+          metrica('Entradas de produtos', numero(totalEntradas), true, 'Unidades'),
+          metrica('Saídas de produtos', numero(totalSaidas), false, 'Unidades'),
+          metrica('Movimentações de saída', numero(totalMovimentacoesCanais), false, 'Registros válidos'),
+        ].join('')
+      : [
+          metrica('Vendas de produtos', dinheiro(totalValorVendido), true, temEstimativas ? 'Inclui estimativas' : 'Preços registrados'),
+          metrica('Outras receitas', receitaTotal === null ? 'Indisponível' : dinheiro(totalOutrasReceitas), false, 'Serviços e terceirizações'),
+          metrica('Receita total antes das despesas', receitaTotal === null ? 'Indisponível' : dinheiro(receitaTotal)),
+          metrica('Despesas do período', totalDespesasPeriodo === null ? 'Indisponível' : dinheiro(totalDespesasPeriodo)),
+          metrica('Saldo após despesas', saldoAposDespesas === null ? 'Indisponível' : dinheiro(saldoAposDespesas), true, 'Não representa lucro líquido'),
+          metrica('Unidades vendidas', numero(totalSaidas), false, `${numero(totalMovimentacoesCanais)} movimentações`),
+        ].join('')
 
-    const margem = 15
-    let y = 18
+    // Para SD, participação é pelo valor vendido; para DEGA, exclusivamente pelas unidades.
+    const totalCanais = distribuicaoCanais.reduce(
+      (acc, canal) => acc + (empresaEhDega ? canal.total : canal.valorTotal), 0)
+    const canalLinhas = distribuicaoCanais.map((canal) => {
+      const valor = empresaEhDega ? canal.total : canal.valorTotal
+      const percentual = totalCanais > 0 ? (valor / totalCanais) * 100 : 0
+      const percentualLabel = `${percentual.toFixed(1).replace('.', ',')}%`
+      return `<div class="channel-item">
+        <div class="channel-top"><span>${escapar(canal.canal)}</span><b>${escapar(percentualLabel)}</b></div>
+        <div class="track"><div class="fill" style="width:${Math.min(percentual, 100).toFixed(2)}%"></div></div>
+        <div class="channel-desc">${escapar(numero(canal.total))} unidades · ${escapar(numero(canal.movimentacoes))} movimentações${empresaEhDega ? '' : ` · ${escapar(dinheiro(canal.valorTotal))}`}</div>
+      </div>`
+    }).join('') || '<p class="muted">Sem saídas para os filtros selecionados.</p>'
 
-    const larguraPagina = pdf.internal.pageSize.getWidth()
-    const alturaPagina = pdf.internal.pageSize.getHeight()
-    const larguraUtil = larguraPagina - margem * 2
+    const canaisTabela = distribuicaoCanais.map((c) => `
+      <tr><td>${escapar(c.canal)}</td><td class="right">${escapar(numero(c.movimentacoes))}</td>
+      <td class="right">${escapar(numero(c.total))}</td>${empresaEhDega ? '' : `<td class="right strong">${escapar(dinheiro(c.valorTotal))}</td>`}</tr>`).join('')
+    const colunasCanais = empresaEhDega ? 3 : 4
+    const detalhamentoDega = empresaEhDega && detalhesCanaisDega.length ? `
+      <div class="section sub-section">
+        <h3>Detalhamento dos canais</h3>
+        <p class="subtitle">Os canais Full estão incluídos no canal principal; não são somados duas vezes.</p>
+        <table><thead><tr><th>Canal / modalidade</th><th class="right">Movimentações</th><th class="right">Unidades</th></tr></thead>
+        <tbody>${detalhesCanaisDega.map(c => {
+          const pai = canaisVenda.find(x => x.valor === c.chave)?.pai
+          return `<tr><td>${pai ? '↳ ' : ''}${escapar(c.nome)}${pai ? `<br/><small>Principal: ${escapar(formatarCanalVenda(pai))}</small>` : ''}</td>
+            <td class="right">${escapar(numero(c.movimentacoes))}</td><td class="right strong">${escapar(numero(c.total))}</td></tr>`
+        }).join('')}</tbody></table>
+      </div>` : ''
 
-    function garantirEspaco(alturaNecessaria = 12) {
-      if (y + alturaNecessaria > alturaPagina - 15) {
-        pdf.addPage()
-        y = 18
-      }
-    }
+    const ranking = rankingProdutosVendidos.map((produto, indice) => `
+      <tr><td class="tiny">${indice + 1}º</td><td>${escapar(produto.produto)}</td>
+      <td class="right">${escapar(numero(produto.saidas))}</td>
+      ${empresaEhDega ? '' : `<td class="right strong">${escapar(dinheiro(produto.valorTotalVendido))}</td>`}</tr>`).join('')
 
-    function adicionarTituloSecao(titulo) {
-      garantirEspaco(14)
-      pdf.setTextColor(15, 23, 42)
-      pdf.setFont('helvetica', 'bold')
-      pdf.setFontSize(14)
-      pdf.text(titulo, margem, y)
-      y += 9
-    }
+    const receitasTabela = !empresaEhDega ? `<div class="section">
+      <h3>Outras receitas</h3>
+      <p class="subtitle">Recebimentos de serviços e terceirizações no período. Não dependem do canal nem do filtro de produto.</p>
+      <table><thead><tr><th>Data</th><th>Descrição</th><th>Categoria</th><th class="right">Valor</th></tr></thead>
+        <tbody>${outrasReceitas?.map(r => `<tr><td class="nowrap">${escapar(formatarDataBrasil(r.data_recebimento))}</td>
+          <td>${escapar(r.descricao)}</td><td>${escapar(r.categoria)}</td><td class="right strong">${escapar(dinheiro(r.valor))}</td></tr>`).join('') ||
+          `<tr><td colspan="4" class="empty">${outrasReceitas === null ? 'Consulta indisponível' : 'Nenhum recebimento registrado'}</td></tr>`}</tbody>
+        <tfoot><tr><td colspan="3">TOTAL DE OUTRAS RECEITAS</td><td class="right">${totalOutrasReceitas === null ? '—' : escapar(dinheiro(totalOutrasReceitas))}</td></tr></tfoot>
+      </table></div>` : ''
 
-    const titulo = 'Relatório'
-    const periodo = `Período analisado: ${gerarTextoPeriodo()}`
-    const textoCanal = `Canal de venda: ${nomeCanalSelecionado}`
+    const financeiro = !empresaEhDega ? `<div class="section finance">
+      <h3>Resumo financeiro</h3>
+      <p class="subtitle">Consolidação referente ao intervalo escolhido.</p>
+      <div class="finance-rows">
+        <div><span>Vendas de produtos${canalSelecionado ? ' (canais selecionados)' : ''}</span><b>${escapar(dinheiro(totalValorVendido))}</b></div>
+        <div><span>+ Outras receitas (empresa inteira)</span><b>${receitaTotal === null ? '—' : escapar(dinheiro(totalOutrasReceitas))}</b></div>
+        <div class="finance-total"><span>= Receita total antes das despesas</span><b>${receitaTotal === null ? '—' : escapar(dinheiro(receitaTotal))}</b></div>
+        <div><span>− Despesas (empresa inteira)</span><b>${totalDespesasPeriodo === null ? '—' : escapar(dinheiro(totalDespesasPeriodo))}</b></div>
+        <div class="finance-total"><span>= Saldo após despesas</span><b>${saldoAposDespesas === null ? '—' : escapar(dinheiro(saldoAposDespesas))}</b></div>
+      </div>
+      <p class="footnote">Saldo operacional simplificado: não desconta custos de produção, tributos ou outros custos não registrados.</p>
+      ${temEstimativas ? `<p class="warning">Atenção: ${escapar(numero(vendasSemPreco.length))} saídas sem preço histórico foram estimadas a partir do preço atual do produto (${escapar(dinheiro(valorEstimado))}). Vendas com preço registrado: ${escapar(dinheiro(valorConfirmado))}.</p>` : ''}
+    </div>` : ''
 
-    pdf.setTextColor(15, 23, 42)
-    pdf.setFont('helvetica', 'bold')
-    pdf.setFontSize(18)
-    pdf.text(titulo, margem, y)
-
-    y += 8
-
-    pdf.setTextColor(71, 85, 105)
-    pdf.setFont('helvetica', 'normal')
-    pdf.setFontSize(10)
-    pdf.text(periodo, margem, y)
-    y += 6
-    pdf.text(textoCanal, margem, y)
-
-    y += 16
-
-    const cards = [
-      {
-        titulo: 'Entradas no período',
-        valor: String(totalEntradas),
-      },
-      {
-        titulo: 'Saídas no período',
-        valor: String(totalSaidas),
-      },
-      {
-        titulo: 'Produto mais vendido',
-        valor:
-          produtoMaisVendido && produtoMaisVendido.saidas > 0
-            ? produtoMaisVendido.produto
-            : 'Sem vendas',
-      },
-      ...(!empresaEhDega ? [{
-        titulo: temEstimativas ? 'Valor misto (com estimativas)' : 'Valor histórico vendido',
-        valor: formatarMoeda(totalValorVendido),
-      }] : []),
-    ]
-
-    const larguraCard = larguraUtil / 2 - 3
-    const alturaCard = 28
-    const espacoEntreCards = 6
-
-    cards.forEach((card, index) => {
-      const coluna = index % 2
-      const linha = Math.floor(index / 2)
-      const x = margem + coluna * (larguraCard + espacoEntreCards)
-      const yCard = y + linha * (alturaCard + espacoEntreCards)
-
-      pdf.setDrawColor(226, 232, 240)
-      pdf.setFillColor(255, 255, 255)
-      pdf.roundedRect(x, yCard, larguraCard, alturaCard, 3, 3, 'FD')
-
-      pdf.setTextColor(71, 85, 105)
-      pdf.setFont('helvetica', 'normal')
-      pdf.setFontSize(9)
-      pdf.text(card.titulo, x + 4, yCard + 8)
-
-      pdf.setTextColor(15, 23, 42)
-      pdf.setFont('helvetica', 'bold')
-
-      if (card.titulo === 'Produto mais vendido') {
-        pdf.setFontSize(9)
-      } else if (card.titulo.startsWith('Valor ')) {
-        pdf.setFontSize(13)
-      } else {
-        pdf.setFontSize(16)
-      }
-
-      const valorQuebrado = pdf.splitTextToSize(card.valor, larguraCard - 8)
-      pdf.text(valorQuebrado.slice(0, 2), x + 4, yCard + 18)
-    })
-
-    y += 75
-
-    // O gráfico integra o PDF apenas da SD Plásticos.
-    if (!empresaEhDega) {
-      adicionarTituloSecao('Gráfico de Vendas')
-
-      if (dadosGraficoMaisVendidos.length === 0) {
-        pdf.setTextColor(71, 85, 105)
-        pdf.setFont('helvetica', 'normal')
-        pdf.setFontSize(10)
-        pdf.text('Nenhuma saída registrada no período selecionado.', margem, y)
-        y += 12
-      } else {
-        // Os seis mais vendidos, ordenados por quantidade, em barras horizontais.
-        const dadosPdf = dadosGraficoMaisVendidos.slice(0, 6)
-        const maiorValor = Math.max(...dadosPdf.map((item) => item.saidas), 1)
-        const alturaLinha = 17
-        const alturaTotal = dadosPdf.length * alturaLinha + 8
-        garantirEspaco(alturaTotal)
-
-        const larguraRotulo = 68
-        const larguraBarras = larguraUtil - larguraRotulo - 28
-        const xBarras = margem + larguraRotulo
-
-        dadosPdf.forEach((item, index) => {
-          const yLinha = y + index * alturaLinha
-          const larguraBarra = (item.saidas / maiorValor) * larguraBarras
-
-          pdf.setFont('helvetica', 'normal')
-          pdf.setFontSize(9)
-          pdf.setTextColor(51, 65, 85)
-          const nome = pdf.splitTextToSize(item.nomeCompleto, larguraRotulo - 5)
-          pdf.text(nome.slice(0, 2), margem, yLinha + 4)
-
-          pdf.setFillColor(226, 232, 240)
-          pdf.roundedRect(xBarras, yLinha + 1, larguraBarras, 7, 1.5, 1.5, 'F')
-          pdf.setFillColor(37, 99, 235)
-          pdf.roundedRect(xBarras, yLinha + 1, larguraBarra, 7, 1.5, 1.5, 'F')
-
-          pdf.setFont('helvetica', 'bold')
-          pdf.setFontSize(9)
-          pdf.setTextColor(15, 23, 42)
-          pdf.text(
-            item.saidas.toLocaleString('pt-BR'),
-            margem + larguraUtil,
-            yLinha + 6.5,
-            { align: 'right' }
-          )
-        })
-
-        y += alturaTotal + 8
-      }
-    }
-
-    adicionarTituloSecao('Produtos vendidos no período')
-
-    if (rankingProdutosVendidos.length === 0) {
-      pdf.setTextColor(71, 85, 105)
-      pdf.setFont('helvetica', 'normal')
-      pdf.setFontSize(10)
-      pdf.text('Nenhum produto vendido no período selecionado.', margem, y)
-      y += 10
-    } else {
-      garantirEspaco(12)
-      pdf.setFillColor(241, 245, 249)
-      pdf.rect(margem, y, larguraUtil, 8, 'F')
-      pdf.setTextColor(71, 85, 105)
-      pdf.setFont('helvetica', 'bold')
-      pdf.setFontSize(9)
-      pdf.text('Pos.', margem + 3, y + 5.5)
-      pdf.text('Produto', margem + 18, y + 5.5)
-      pdf.text('Qtd. saída', margem + larguraUtil - 42, y + 5.5, {
-        align: 'right',
-      })
-      if (!empresaEhDega) {
-        pdf.text('Valor total', margem + larguraUtil - 3, y + 5.5, {
-          align: 'right',
-        })
-      }
-      y += 8
-
-      rankingProdutosVendidos.forEach((item, index) => {
-        garantirEspaco(9)
-        const linhasProduto = pdf.splitTextToSize(item.produto, empresaEhDega ? larguraUtil - 55 : larguraUtil - 82)
-        const alturaLinha = Math.max(8, linhasProduto.length * 4 + 3)
-
-        pdf.setDrawColor(226, 232, 240)
-        pdf.line(margem, y + alturaLinha, margem + larguraUtil, y + alturaLinha)
-
-        pdf.setTextColor(71, 85, 105)
-        pdf.setFont('helvetica', 'normal')
-        pdf.setFontSize(9)
-        pdf.text(`${index + 1}º`, margem + 3, y + 5.5)
-        pdf.text(linhasProduto, margem + 18, y + 5.5)
-
-        pdf.setTextColor(15, 23, 42)
-        pdf.setFont('helvetica', 'bold')
-        pdf.text(String(item.saidas), margem + larguraUtil - 42, y + 5.5, {
-          align: 'right',
-        })
-        if (!empresaEhDega) {
-          pdf.text(
-            formatarMoeda(item.valorTotalVendido),
-            margem + larguraUtil - 3,
-            y + 5.5,
-            { align: 'right' }
-          )
-        }
-
-        y += alturaLinha
-      })
-
-      y += 8
-    }
-
-    adicionarTituloSecao('Ranking dos canais de venda')
-
-    if (rankingCanaisVenda.length === 0) {
-      pdf.setTextColor(71, 85, 105)
-      pdf.setFont('helvetica', 'normal')
-      pdf.setFontSize(10)
-      pdf.text('Nenhuma venda com canal disponível no período.', margem, y)
-    } else {
-      rankingCanaisVenda.forEach((canal, indexCanal) => {
-        garantirEspaco(22)
-
-        pdf.setFillColor(239, 246, 255)
-        pdf.roundedRect(margem, y, larguraUtil, 13, 2, 2, 'F')
-
-        pdf.setTextColor(30, 64, 175)
-        pdf.setFont('helvetica', 'bold')
-        pdf.setFontSize(11)
-        pdf.text(`${indexCanal + 1}º — ${canal.canal}`, margem + 4, y + 5.5)
-
-        pdf.setFontSize(9)
-        pdf.text(
-          empresaEhDega ? `Total: ${canal.total}` : `Total: ${canal.total} | ${formatarMoeda(canal.valorTotal)}`,
-          margem + larguraUtil - 4,
-          y + 5.5,
-          { align: 'right' }
-        )
-
-        pdf.setTextColor(71, 85, 105)
-        pdf.setFont('helvetica', 'normal')
-        pdf.setFontSize(8)
-        pdf.text(`${canal.produtos.length} produto(s)`, margem + 4, y + 10)
-
-        y += 16
-
-        canal.produtos.forEach((produto) => {
-          garantirEspaco(8)
-          const linhasProduto = pdf.splitTextToSize(
-            produto.produto,
-            empresaEhDega ? larguraUtil - 55 : larguraUtil - 72
-          )
-          const alturaLinha = Math.max(7, linhasProduto.length * 4 + 2)
-
-          pdf.setTextColor(51, 65, 85)
-          pdf.setFont('helvetica', 'normal')
-          pdf.setFontSize(9)
-          pdf.text(linhasProduto, margem + 6, y + 4.5)
-
-          pdf.setTextColor(15, 23, 42)
-          pdf.setFont('helvetica', 'bold')
-          pdf.text(
-            String(produto.quantidade),
-            margem + larguraUtil - 42,
-            y + 4.5,
-            { align: 'right' }
-          )
-          if (!empresaEhDega) {
-            pdf.text(
-              formatarMoeda(produto.valorTotal),
-              margem + larguraUtil - 4,
-              y + 4.5,
-              { align: 'right' }
-            )
-          }
-
-          pdf.setDrawColor(241, 245, 249)
-          pdf.line(
-            margem + 4,
-            y + alturaLinha,
-            margem + larguraUtil - 4,
-            y + alturaLinha
-          )
-
-          y += alturaLinha
-        })
-
-        y += 8
-      })
-    }
-
-    if (empresaEhDega && detalhesCanaisDega.length) {
-      adicionarTituloSecao('Detalhamento por canal principal e secundario')
-      detalhesCanaisDega.forEach((canal) => {
-        garantirEspaco(8)
-        pdf.setFont('helvetica', 'normal')
-        pdf.setFontSize(9)
-        pdf.setTextColor(51, 65, 85)
-        const pai = canaisVenda.find(c => c.valor === canal.chave)?.pai
-        pdf.text(`${pai ? '  - ' : ''}${canal.nome}`, margem + 3, y)
-        pdf.text(formatarQuantidade(canal.total), margem + larguraUtil - 3, y, { align: 'right' })
-        y += 7
-      })
-      y += 4
-    }
-
-    if (!empresaEhDega) {
-      adicionarTituloSecao('Resumo financeiro do periodo')
-      const linhasFinanceiras = [
-        ['Vendas de produtos (filtros aplicados)', formatarMoeda(totalValorVendido)],
-        ['Outras receitas (toda a empresa)', totalOutrasReceitas === null ? 'Indisponivel' : formatarMoeda(totalOutrasReceitas)],
-        ['Receita total', receitaTotal === null ? 'Indisponivel' : formatarMoeda(receitaTotal)],
-        ['Despesas (toda a empresa)', totalDespesasPeriodo === null ? 'Indisponivel' : formatarMoeda(totalDespesasPeriodo)],
-        ['Saldo apos despesas', saldoAposDespesas === null ? 'Indisponivel' : formatarMoeda(saldoAposDespesas)],
-      ]
-      linhasFinanceiras.forEach(([rotulo, valor]) => {
-        garantirEspaco(9)
-        pdf.setFontSize(9)
-        pdf.setTextColor(71, 85, 105)
-        pdf.setFont('helvetica', 'normal')
-        pdf.text(rotulo, margem, y)
-        pdf.setFont('helvetica', 'bold')
-        pdf.setTextColor(15, 23, 42)
-        pdf.text(valor, margem + larguraUtil, y, { align: 'right' })
-        y += 8
-      })
-      y += 6
-      adicionarTituloSecao('Outras receitas do periodo')
-      if (outrasReceitas === null) {
-        garantirEspaco(8)
-        pdf.setFontSize(9)
-        pdf.text('Consulta indisponivel', margem, y)
-        y += 9
-      } else if (outrasReceitas.length === 0) {
-        garantirEspaco(8)
-        pdf.setFontSize(9)
-        pdf.text('Nenhuma outra receita no periodo.', margem, y)
-        y += 9
-      } else {
-        outrasReceitas.forEach((receita) => {
-          const descricao = pdf.splitTextToSize(`${formatarDataBrasil(receita.data_recebimento)} - ${receita.descricao} (${receita.categoria})`, larguraUtil - 45)
-          const altura = Math.max(8, descricao.length * 4.5 + 3)
-          garantirEspaco(altura)
-          pdf.setFont('helvetica', 'normal')
-          pdf.setFontSize(8.5)
-          pdf.setTextColor(51, 65, 85)
-          pdf.text(descricao, margem, y)
-          pdf.setFont('helvetica', 'bold')
-          pdf.text(formatarMoeda(receita.valor), margem + larguraUtil, y, { align: 'right' })
-          y += altura
-        })
-      }
-      y += 5
-      garantirEspaco(22)
-      pdf.setFont('helvetica', 'normal')
-      pdf.setFontSize(9)
-      pdf.setTextColor(71, 85, 105)
-      pdf.text(`Valores com preco historico: ${formatarMoeda(valorConfirmado)} (${vendasComPreco.length} saidas)`, margem, y + 4)
-      pdf.text(`Valores estimados (preco atual): ${formatarMoeda(valorEstimado)} (${vendasSemPreco.length} saidas)`, margem, y + 10)
-      if (temEstimativas) pdf.text('Estimativas nao representam faturamento historico confirmado.', margem, y + 16)
-    }
-
-    return pdf
-  }
-
-  function salvarRelatorioPdf() {
-    try {
-      setGerandoPdf(true)
-
-      const pdf = gerarPdfRelatorio()
-
-      const nomeArquivo = `relatorio-estoque-${canalSelecionado || 'todos'}-${dataInicial}-a-${dataFinal}.pdf`
-
-      pdf.save(nomeArquivo)
-    } catch (error) {
-      console.error('Erro ao gerar PDF:', error)
-      alert('Erro ao gerar PDF. Verifique o console do navegador.')
-    } finally {
-      setGerandoPdf(false)
-    }
+    return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"/>
+      <meta name="viewport" content="width=device-width, initial-scale=1"/>
+      <title>Relatório ${escapar(empresaAtiva?.nome || '')} · ${escapar(gerarTextoPeriodo())}</title>
+      <style>
+      :root{font-family:Arial,Helvetica,sans-serif;color:#182944;font-size:12px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+      *{box-sizing:border-box}body{margin:0;background:#eef2f8} .paper{width:min(100%,210mm);min-height:297mm;margin:0 auto;padding:17mm 15mm 16mm;background:#fff;box-shadow:0 12px 30px #0b24401c}
+      .line{height:3px;background:#315cf5;margin-bottom:22px}.eyebrow{font-size:10px;color:#315cf5;letter-spacing:2px;font-weight:800;text-transform:uppercase}.brand{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+      h1{font-size:27px;margin:9px 0 8px;line-height:1.1;letter-spacing:-.5px}h3{font-size:16px;margin:0 0 5px;letter-spacing:-.2px}
+      .muted,.subtitle{color:#667791;line-height:1.55}.subtitle{font-size:11px;margin:0 0 13px}.meta{margin-top:7px;display:flex;gap:7px;flex-wrap:wrap}.pill{border-radius:5px;background:#f1f5fb;padding:7px 9px;color:#435776;font-size:10px}
+      .emission{font-size:10px;color:#8292a8;text-align:right;line-height:1.6}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:22px 0 25px}
+      .metric{min-width:0;padding:15px 12px;border:1px solid #e1e8f3;border-radius:9px;break-inside:avoid}.metric-primary{background:#edf2ff;border-color:#d4dffc}
+      .metric span{display:block;font-size:10px;color:#60718b}.metric strong{font-size:18px;display:block;line-height:1.3;margin-top:9px;word-break:break-word;letter-spacing:-.3px}.metric small{color:#71829c;font-size:9px;display:block;margin-top:7px}
+      .section{margin:0 0 25px}.sub-section{margin-top:20px}.channel-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 23px;margin-top:14px}
+      .channel-item{break-inside:avoid}.channel-top{display:flex;justify-content:space-between;gap:10px;font-size:11px;margin-bottom:7px}.channel-top b{white-space:nowrap}.track{height:6px;border-radius:9px;background:#e8edf7;overflow:hidden}.fill{height:100%;background:#315cf5;border-radius:9px}.channel-desc{margin-top:5px;color:#798aa0;font-size:9px}
+      table{border-collapse:collapse;width:100%;font-size:10px;table-layout:auto}thead{background:#f1f4f9;color:#4c5f7b}th{font-size:9px;letter-spacing:.2px;text-align:left;padding:10px 8px}td{padding:10px 8px;border-bottom:1px solid #e7edf5;vertical-align:top;overflow-wrap:anywhere}tbody tr:nth-child(even){background:#fafcff}
+      .right{text-align:right;white-space:nowrap}.strong{font-weight:700;color:#203655}.tiny{width:30px;color:#6c7e9b}.nowrap{white-space:nowrap}.empty{text-align:center;color:#8a9ab0;padding:17px}
+      tfoot{background:#edf2ff;color:#214fbd;font-weight:800}tfoot td{border:0}.finance-rows{border:1px solid #e1e8f3;border-radius:9px;overflow:hidden}.finance-rows>div{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:11px 13px;border-bottom:1px solid #e8edf5}.finance-rows>div:last-child{border:0}.finance-rows .finance-total{background:#edf2ff;color:#164cc2;font-weight:800}.finance-rows b{white-space:nowrap}
+      .footnote{font-size:9px;color:#71829a;line-height:1.5}.warning{font-size:10px;color:#925a0b;background:#fff7e8;border:1px solid #ffe2ae;border-radius:7px;padding:10px;line-height:1.5}.footer{margin-top:24px;padding-top:12px;border-top:1px solid #e1e8f3;display:flex;justify-content:space-between;gap:15px;color:#8292a8;font-size:9px}
+      @page{size:A4 portrait;margin:0}
+      @media print{html,body{margin:0!important;background:#fff!important}.paper{box-shadow:none!important;margin:0!important;width:210mm;min-height:0}.section,table tr,.metric,.channel-item{break-inside:avoid}thead{display:table-header-group}tfoot{display:table-footer-group}}
+      @media(max-width:670px){.paper{width:100%;min-height:0;padding:23px 17px;box-shadow:none}.brand{display:block}.emission{text-align:left;margin-top:12px}h1{font-size:23px}.metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.metric{padding:12px 9px}.metric strong{font-size:15px}.channel-grid{grid-template-columns:1fr}.section{overflow-x:auto}table{min-width:460px}.footer{flex-direction:column}}
+      </style></head><body><main class="paper">
+      <div class="line"></div><div class="brand"><div><div class="eyebrow">${escapar(empresaAtiva?.nome || 'Estoque Fácil')} · ${empresaEhDega ? 'controle de estoque' : 'desempenho comercial'}</div>
+      <h1>Relatório do período</h1><div class="muted">Período de referência: ${escapar(gerarTextoPeriodo())}</div></div>
+      <div class="emission">ESTOQUE FÁCIL<br/>Emitido em ${escapar(new Date().toLocaleString('pt-BR'))}</div></div>
+      <div class="meta"><span class="pill">${escapar(tituloPeriodo)}</span><span class="pill">Canal: ${escapar(nomeCanalSelecionado)}</span>
+      ${buscaProduto.trim() ? `<span class="pill">Produto: ${escapar(buscaProduto.trim())}</span>` : ''}
+      <span class="pill">Tipo: ${escapar(tipoSelecionado === 'entrada' ? 'Entradas' : tipoSelecionado === 'saida' ? 'Saídas' : 'Entradas e saídas')}</span></div>
+      <div class="metrics">${resumo}</div>
+      <div class="section"><h3>Participação por canal</h3><p class="subtitle">${empresaEhDega ? 'Distribuição das unidades movimentadas por canal principal.' : 'Distribuição do valor das vendas por canal.'}</p><div class="channel-grid">${canalLinhas}</div></div>
+      <div class="section"><h3>Consolidado por canal de venda</h3><p class="subtitle">${empresaEhDega ? 'Totais em unidades; os canais secundários estão incluídos no principal.' : 'Valores de vendas em reais (BRL).'}</p>
+      <table><thead><tr><th>Canal de venda</th><th class="right">Movimentações</th><th class="right">Unidades</th>${empresaEhDega ? '' : '<th class="right">Vendas</th>'}</tr></thead>
+      <tbody>${canaisTabela || `<tr><td colspan="${colunasCanais}" class="empty">Nenhuma venda neste período</td></tr>`}</tbody>
+      <tfoot><tr><td>TOTAL DAS VENDAS</td><td class="right">${escapar(numero(totalMovimentacoesCanais))}</td><td class="right">${escapar(numero(totalUnidadesCanais))}</td>${empresaEhDega ? '' : `<td class="right">${escapar(dinheiro(totalValorVendido))}</td>`}</tr></tfoot></table></div>
+      ${detalhamentoDega}
+      <div class="section"><h3>Produtos com saídas no período</h3><p class="subtitle">Ranking por quantidade · ${escapar(numero(rankingProdutosVendidos.length))} produto(s).</p>
+      <table><thead><tr><th>Pos.</th><th>Produto</th><th class="right">Unidades</th>${empresaEhDega ? '' : '<th class="right">Vendas</th>'}</tr></thead>
+      <tbody>${ranking || `<tr><td colspan="${colunasCanais}" class="empty">Nenhuma saída encontrada</td></tr>`}</tbody></table></div>
+      ${financeiro}${receitasTabela}
+      <div class="footer"><span>${escapar(empresaAtiva?.nome || 'Empresa')} · Relatório gerado pelo Estoque Fácil</span><span>Período: ${escapar(gerarTextoPeriodo())}</span></div>
+      </main></body></html>`
   }
 
   function imprimirRelatorio() {
-    try {
-      const pdf = gerarPdfRelatorio()
+    setVisualizarRelatorio(true)
+  }
 
-      pdf.autoPrint()
+  function salvarRelatorioPdf() {
+    setVisualizarRelatorio(true)
+  }
 
-      const url = pdf.output('bloburl')
-      window.open(url, '_blank')
-    } catch (error) {
-      console.error('Erro ao preparar impressão:', error)
-      alert('Erro ao preparar impressão. Verifique o console do navegador.')
+  function imprimirDocumento() {
+    const janela = iframeRelatorio.current?.contentWindow
+    if (!janela) {
+      alert('A prévia ainda não foi carregada. Tente novamente.')
+      return
     }
+    janela.focus()
+    janela.print()
   }
 
   const resumoCards = [
@@ -1011,7 +771,7 @@ function RelatoriosConteudo({ empresaAtiva }) {
           <button
             type="button"
             onClick={imprimirRelatorio}
-            disabled={carregandoRelatorio || gerandoPdf}
+            disabled={carregandoRelatorio}
             className="inline-flex min-w-0 flex-1 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-800 shadow-sm hover:bg-slate-50 disabled:opacity-60 sm:flex-none"
           >
             <Icone nome="impressora" tamanho={17} /> Imprimir
@@ -1019,10 +779,10 @@ function RelatoriosConteudo({ empresaAtiva }) {
           <button
             type="button"
             onClick={salvarRelatorioPdf}
-            disabled={carregandoRelatorio || gerandoPdf}
+            disabled={carregandoRelatorio}
             className="inline-flex min-w-0 flex-1 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60 sm:flex-none"
           >
-            <Icone nome="baixar" tamanho={17} /> {gerandoPdf ? 'Gerando...' : 'Exportar PDF'}
+            <Icone nome="baixar" tamanho={17} /> Visualizar PDF
           </button>
         </div>
       </div>
@@ -1288,6 +1048,27 @@ function RelatoriosConteudo({ empresaAtiva }) {
           )}
         </div>
 
+      {visualizarRelatorio && (
+        <div className="efr-preview-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setVisualizarRelatorio(false) }}>
+          <div className="efr-preview-panel" role="dialog" aria-modal="true" aria-label="Prévia do relatório do período">
+            <header className="efr-preview-header">
+              <div><strong>Relatório do período</strong><p>{empresaAtiva?.nome} · Prévia do documento A4</p></div>
+              <button type="button" className="efr-preview-close" onClick={() => setVisualizarRelatorio(false)} aria-label="Fechar prévia">×</button>
+            </header>
+            <div className="efr-preview-layout">
+              <aside className="efr-preview-aside">
+                <span className="efr-preview-eyebrow">PRONTO PARA CONFERIR</span>
+                <h3>Seu relatório, bem apresentado.</h3>
+                <p>Indicadores atualizados, canais detalhados e histórico da empresa em um documento organizado.</p>
+                <span className="efr-preview-tag">A4 vertical</span>
+                <button type="button" className="efr-preview-print" onClick={imprimirDocumento}>Imprimir / Salvar PDF</button>
+                <p>Na impressão, escolha <strong>Salvar como PDF</strong> e desative cabeçalhos e rodapés do navegador.</p>
+              </aside>
+              <div className="efr-preview-body"><iframe ref={iframeRelatorio} title="Documento A4 para conferência" srcDoc={criarDocumentoRelatorio()} /></div>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   )
 }
