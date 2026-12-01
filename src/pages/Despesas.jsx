@@ -7,8 +7,11 @@ import { supabase } from '../services/supabase'
 
 const CORES = ['#315CF5', '#12B8A6', '#F59E0B', '#8955FA', '#94A3B8', '#EF6680', '#0EA5E9']
 const CATEGORIAS = [
-  'Matérias-primas', 'Fretes e transportes', 'Manutenção', 'Embalagens',
-  'Energia elétrica', 'Aluguel', 'Água', 'Internet', 'Folha de pagamento', 'Operacionais', 'Outras',
+  'Matérias-primas', 'Manutenção', 'Embalagens',
+  'Energia elétrica', 'Aluguel', 'Água', 'Internet', 'Folha de pagamento',
+  'Hora extra', 'Frete de transportadora', 'Gasolina da Saveiro',
+  'Alexandre Rebarba', 'Luis Van', 'Impostos', 'Faxineira',
+  'Operacionais', 'Outras',
 ]
 const MOEDA = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' })
 const NUMERO = new Intl.NumberFormat('pt-BR')
@@ -89,6 +92,9 @@ export default function Despesas({ empresaAtiva }) {
   const [statusFiltro, setStatusFiltro] = useState('')
   const [pagina, setPagina] = useState(1)
   const requisicaoAtual = useRef(0)
+  const previaRef = useRef(null)
+  const [previaAberta, setPreviaAberta] = useState(false)
+  const [htmlRelatorio, setHtmlRelatorio] = useState('')
 
   // Cada consulta recebe um identificador, para ignorar respostas antigas
   // se a empresa mudar ou o componente for desmontado.
@@ -235,155 +241,126 @@ export default function Despesas({ empresaAtiva }) {
 
   function imprimirRelatorio() {
     setErro('')
-    if (carregando) {
-      setErro('Aguarde o carregamento das despesas antes de imprimir.')
-      return
-    }
-    if (inicio && fim && inicio > fim) {
-      setErro('A data inicial não pode ser posterior à data final.')
-      return
-    }
-    if (!filtrados.length) {
-      setErro('Não há despesas para imprimir com os filtros selecionados.')
-      return
-    }
+    if (carregando) { setErro('Aguarde o carregamento das despesas.'); return }
+    if (inicio && fim && inicio > fim) { setErro('A data inicial não pode ser posterior à data final.'); return }
+    if (!filtrados.length) { setErro('Não há despesas para gerar o relatório com os filtros selecionados.'); return }
 
-    // Todos os lançamentos filtrados entram no documento, independentemente da paginação.
+    const lista = [...filtrados]
     const categoriasRelatorio = [...categorias]
-    const coresCategorias = categoriasRelatorio.map((_, i) => CORES[i % CORES.length])
     const maiorCategoria = categoriasRelatorio[0]
-    let acumuladoPercentual = 0
+    const numeroTotal = lista.length
+    const percentual = (valor) => total ? (valor / total * 100).toFixed(1).replace('.', ',') : '0,0'
+    const periodo = `${inicio ? formatarData(inicio) : 'Sem data inicial'} — ${fim ? formatarData(fim) : 'Sem data final'}`
+    const tituloPeriodo = inicio?.slice(0, 7) === fim?.slice(0, 7) && inicio
+      ? new Date(`${inicio.slice(0, 7)}-01T12:00:00Z`).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+      : 'Período personalizado'
+    const coresCategorias = categoriasRelatorio.map((_, i) => CORES[i % CORES.length])
+    let acumulado = 0
     const fatias = categoriasRelatorio.map((item, i) => {
-      const inicioFatia = acumuladoPercentual
-      acumuladoPercentual += total > 0 ? item.valor / total * 100 : 0
-      return `${coresCategorias[i]} ${inicioFatia.toFixed(5)}% ${acumuladoPercentual.toFixed(5)}%`
+      const antes = acumulado
+      acumulado += total ? (item.valor / total * 100) : 0
+      return `${coresCategorias[i]} ${antes.toFixed(5)}% ${acumulado.toFixed(5)}%`
     }).join(', ')
-    const fundoRosca = fatias ? `conic-gradient(${fatias})` : '#e9eef6'
-    const resumoFiltros = [
-      `Período: ${inicio ? formatarData(inicio) : 'início'} a ${fim ? formatarData(fim) : 'hoje'}`,
+    const rosca = fatias ? `conic-gradient(${fatias})` : '#e9eef6'
+
+    const filtros = [
+      `Período: ${periodo}`,
       `Categoria: ${categoriaFiltro || 'Todas'}`,
-      `Situação: ${statusFiltro === 'paga' ? 'Paga' : statusFiltro === 'pendente' ? 'Pendente' : 'Todas'}`,
+      `Situação: ${statusFiltro === 'paga' ? 'Pagas' : statusFiltro === 'pendente' ? 'Pendentes' : 'Todas'}`,
       ...(busca.trim() ? [`Busca: ${busca.trim()}`] : []),
     ]
-    const linhasRelatorio = filtrados.map((r, indice) => `
-      <tr>
-        <td class="indice">${indice + 1}</td>
-        <td class="nowrap">${escaparHtml(formatarData(r.data_despesa))}</td>
-        <td class="descricao">${escaparHtml(r.descricao)}</td>
-        <td>${escaparHtml(r.categoria)}</td>
-        <td class="valor">${escaparHtml(MOEDA.format(Number(r.valor || 0)))}</td>
-      </tr>`).join('')
+    const barras = categoriasRelatorio.map((cat, i) => `
+      <div class="categoria-barra">
+        <div class="barra-topo"><span class="categoria-nome"><i style="background:${coresCategorias[i]}"></i>${escaparHtml(cat.nome)}</span>
+        <span class="barra-numeros"><b>${escaparHtml(MOEDA.format(cat.valor))}</b><em>${percentual(cat.valor)}%</em></span></div>
+        <div class="trilho"><div class="preenchimento" style="width:${total ? Math.min(100, cat.valor / total * 100) : 0}%;background:${coresCategorias[i]}"></div></div>
+      </div>`).join('')
 
-    // O mesmo agrupamento por categoria mostrado no painel alimenta o gráfico impresso.
-    // Barras em HTML/CSS imprimem sem dependências externas e não exigem canvas.
-    const linhasGrafico = categoriasRelatorio.map((item, i) => {
-      const percentual = total > 0 ? item.valor / total * 100 : 0
-      return `<div class="grafico-linha">
-        <div class="grafico-info"><span class="nome-categoria"><i style="background:${coresCategorias[i]}"></i>${escaparHtml(item.nome)}</span>
-          <strong>${escaparHtml(MOEDA.format(item.valor))}<em>${percentual.toFixed(1).replace('.', ',')}%</em></strong></div>
-        <div class="trilho"><div class="barra" style="width:${Math.min(100, Math.max(0, percentual))}%;background:${coresCategorias[i]}"></div></div>
-      </div>`
+    const resumoCategorias = categoriasRelatorio.map((cat, i) => {
+      const itens = lista.filter(r => r.categoria === cat.nome)
+      return `<tr><td><span class="categoria-nome"><i style="background:${coresCategorias[i]}"></i>${escaparHtml(cat.nome)}</span></td>
+        <td class="alinha-dir">${NUMERO.format(itens.length)}</td>
+        <td class="alinha-dir">${percentual(cat.valor)}%</td>
+        <td class="alinha-dir forte">${escaparHtml(MOEDA.format(cat.valor))}</td></tr>`
     }).join('')
 
-    const janela = window.open('', '_blank')
-    if (!janela) {
-      setErro('O navegador bloqueou a janela de impressão. Permita pop-ups para este site e tente novamente.')
-      return
-    }
+    const historicoAgrupado = categoriasRelatorio.map((cat, i) => {
+      const itens = lista.filter(r => r.categoria === cat.nome)
+      const linhas = itens.map(r => `<tr><td class="data">${escaparHtml(formatarData(r.data_despesa))}</td>
+        <td class="descricao">${escaparHtml(r.descricao)}</td>
+        <td class="alinha-dir forte">${escaparHtml(MOEDA.format(Number(r.valor || 0)))}</td></tr>`).join('')
+      return `<section class="grupo"><div class="grupo-titulo"><span class="categoria-nome"><i style="background:${coresCategorias[i]}"></i>${escaparHtml(cat.nome)}</span>
+        <span>${NUMERO.format(itens.length)} lançamento(s) · <b>${escaparHtml(MOEDA.format(cat.valor))}</b></span></div>
+        <table class="historico"><colgroup><col style="width:18%"><col><col style="width:25%"></colgroup>
+        <thead><tr><th>Data</th><th>Descrição</th><th class="alinha-dir">Valor</th></tr></thead><tbody>${linhas}</tbody></table></section>`
+    }).join('')
 
-    const conteudo = `<!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+    const conteudo = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Relatório de despesas — ${escaparHtml(empresaAtiva?.nome || 'SD Plásticos')}</title>
 <style>
-  :root { color-scheme: light; }
-  * { box-sizing: border-box; }
-  body { margin: 0; padding: 30px; font: 12px/1.5 'Segoe UI', Arial, sans-serif; color: #16233b; background: #f2f5fb; }
-  .pagina { max-width: 1160px; margin: 0 auto; padding: 30px 34px; background: white; border-radius: 18px; box-shadow: 0 14px 50px #172a4b13; }
-  .acoes { max-width: 1160px; margin: 0 auto 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .acoes button { border: 0; border-radius: 10px; padding: 12px 20px; font-weight: 700; color: white; background: #315cf5; cursor: pointer; }
-  .acoes span { font-size: 12px; color: #56657a; }
-  .topo { display: flex; justify-content: space-between; gap: 24px; align-items: flex-start; padding-bottom: 22px; border-bottom: 2px solid #e7edff; }
-  .empresa { display: inline-flex; color: #315cf5; font-size: 11px; font-weight: 800; letter-spacing: 2px; text-transform: uppercase; }
-  .marca { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 9px; background: #315cf5; }
-  h1 { font-size: 27px; line-height: 1.15; letter-spacing: -.8px; margin: 9px 0 8px; }
-  .subtitulo { color: #697b93; font-size: 12px; }
-  .emissao { flex: none; text-align: right; font-size: 10px; color: #7c8aa1; }
-  .emissao strong { display: block; color: #3b4a61; margin-top: 3px; font-size: 12px; }
-  .filtros { display: flex; flex-wrap: wrap; gap: 7px; margin: 17px 0; }
-  .filtros span { border: 1px solid #e4eaf5; border-radius: 20px; padding: 6px 11px; background: #f8faff; color: #4e5e77; font-size: 10px; }
-  .resumo { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 12px; margin: 20px 0 24px; }
-  .indicador { padding: 17px 18px; border-radius: 12px; border: 1px solid #e7ebf3; background: #fafcff; }
-  .indicador.destaque { background: #315cf5; border-color: #315cf5; color: white; }
-  .indicador small { display: block; font-size: 10px; opacity: .76; margin-bottom: 5px; }
-  .indicador strong { display: block; font-size: 21px; letter-spacing: -.4px; white-space: nowrap; }
-  .indicador:not(.destaque) strong { color: #182a47; }
-  .secao { margin-top: 24px; }
-  .secao-titulo { display: flex; justify-content: space-between; align-items: baseline; gap: 20px; border-bottom: 1px solid #e9eef6; margin-bottom: 16px; padding-bottom: 10px; }
-  h2 { margin: 0; font-size: 15px; letter-spacing: -.2px; }
-  .secao-titulo p { margin: 0; color: #8290a3; font-size: 10px; }
-  .grafico { display: grid; grid-template-columns: 220px 1fr; align-items: center; gap: 28px; }
-  .rosca { width: 190px; height: 190px; border-radius: 50%; position: relative; margin: 0 auto; }
-  .rosca-centro { position: absolute; inset: 29px; background: white; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; box-shadow: 0 0 0 1px #f1f4f9; }
-  .rosca-centro small { color: #8290a3; font-size: 10px; }
-  .rosca-centro strong { font-size: 14px; letter-spacing: -.2px; }
-  @media (max-width: 600px) { .grafico { grid-template-columns: 1fr; } }
-  .grafico-linha { margin-bottom: 2px; break-inside: avoid; page-break-inside: avoid; }
-  .grafico-info { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; font-size: 11px; }
-  .grafico-info strong { font-size: 11px; white-space: nowrap; }
-  .grafico-info em { font-weight: 500; font-style: normal; color: #8391a6; padding-left: 12px; }
-  .nome-categoria { display: flex; align-items: center; gap: 7px; }
-  .nome-categoria i { width: 9px; height: 9px; display: inline-block; border-radius: 3px; }
-  .trilho { height: 10px; border-radius: 10px; background: #ecf1f8; overflow: hidden; }
-  .barra { height: 100%; border-radius: 10px; min-width: 2px; }
-  table { width: 100%; border-collapse: collapse; font-size: 11px; table-layout: fixed; }
-  thead { display: table-header-group; }
-  th { padding: 12px 12px; background: #eef3ff; color: #435671; text-transform: uppercase; letter-spacing: .5px; font-size: 9px; text-align: left; }
-  th:first-child { border-radius: 7px 0 0 7px; }
-  th:last-child { border-radius: 0 7px 7px 0; }
-  td { padding: 11px 12px; border-bottom: 1px solid #e9eef6; vertical-align: top; overflow-wrap: anywhere; }
-  tbody tr:nth-child(even) { background: #f9fbfe; }
-  tr { break-inside: avoid; page-break-inside: avoid; }
-  .nowrap { white-space: nowrap; }
-  .indice { color: #8997ac; width: 5%; }
-  .descricao { font-weight: 650; }
-  .valor { text-align: right; white-space: nowrap; font-weight: 700; }
-  tfoot td { background: #eef3ff; font-weight: 800; border-top: 2px solid #dae5ff; }
-  .rodape { margin-top: 24px; padding-top: 12px; border-top: 1px solid #e8edf5; color: #7c8ba0; font-size: 10px; display: flex; justify-content: space-between; }
-  @page { size: A4 portrait; margin: 13mm 12mm; }
-  @media print {
-    body { background: white; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    .pagina { padding: 0; max-width: none; box-shadow: none; border-radius: 0; }
-    .acoes { display: none; }
-    .resumo, .topo, .secao-titulo { break-inside: avoid; page-break-inside: avoid; }
-    .secao { break-inside: auto; }
-    .grafico { break-inside: avoid; page-break-inside: avoid; }
-  }
-</style></head><body>
-<div class="acoes"><span>Pré-visualização • dados dos filtros selecionados</span><button type="button" onclick="window.print()">Imprimir / Salvar em PDF</button></div>
-<main class="pagina">
-<header class="topo"><div><div class="empresa"><span class="marca"></span>${escaparHtml(empresaAtiva?.nome || 'SD Plásticos')}</div>
-<h1>Relatório de despesas</h1><div class="subtitulo">Visão detalhada dos gastos operacionais no período</div></div>
+  :root{color-scheme:light;--azul:#315cf5;--texto:#172744;--cinza:#64748b;--borda:#e2e8f0}
+  *{box-sizing:border-box}html,body{margin:0}body{background:#f2f5fb;color:var(--texto);font:12px/1.5 system-ui,-apple-system,'Segoe UI',Arial,sans-serif;padding:24px}
+  .documento{max-width:850px;min-height:980px;margin:auto;padding:37px 43px;background:#fff;box-shadow:0 15px 44px #17274416;border-radius:4px}
+  .linha-topo{height:3px;background:var(--azul);margin-bottom:24px}
+  .kicker{color:var(--azul);font-size:10px;font-weight:800;letter-spacing:2px;text-transform:uppercase}
+  h1{font-size:27px;letter-spacing:-.7px;line-height:1.15;margin:8px 0 7px}h2{font-size:15px;line-height:1.3;margin:0}
+  .descricao-topo{color:var(--cinza);margin:0;font-size:11px}.cabecalho{display:flex;align-items:flex-start;justify-content:space-between;gap:14px}
+  .emissao{font-size:10px;color:var(--cinza);text-align:right;white-space:nowrap}.emissao strong{display:block;color:#334155;font-size:11px;margin-top:4px}
+  .filtros{display:flex;flex-wrap:wrap;gap:6px;margin:23px 0 18px}.filtros span{padding:5px 9px;border-radius:5px;background:#f0f4fa;color:#52627b;font-size:10px}
+  .cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:27px}
+  .card{border:1px solid var(--borda);border-radius:9px;padding:13px 14px;min-width:0}
+  .card.destaque{background:#edf2ff;border-color:#d7e3ff}.card small{font-size:10px;color:var(--cinza);display:block;margin-bottom:6px}
+  .card strong{font-size:19px;line-height:1.25;display:block;overflow-wrap:anywhere;letter-spacing:-.3px}.card .menor{font-size:12px}
+  .secao{margin-top:27px}.secao-cabecalho{margin-bottom:13px}.secao-cabecalho p{font-size:10px;color:var(--cinza);margin:3px 0 0}
+  .grafico{display:grid;grid-template-columns:180px minmax(0,1fr);gap:22px;align-items:center}
+  .rosca{width:155px;height:155px;border-radius:100%;position:relative;margin:auto}.rosca-centro{position:absolute;inset:27px;border-radius:100%;background:#fff;display:grid;place-content:center;text-align:center}
+  .rosca-centro small{font-size:9px;color:var(--cinza)}.rosca-centro strong{font-size:12px;letter-spacing:-.3px}
+  .barras{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 18px}
+  .categoria-barra{min-width:0;break-inside:avoid}.barra-topo{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;font-size:10px;margin-bottom:5px}
+  .categoria-nome{display:inline-flex;align-items:center;gap:7px;overflow-wrap:anywhere;min-width:0;font-weight:600}
+  .categoria-nome i{width:8px;height:8px;flex:0 0 8px;display:inline-block;border-radius:2px}
+  .barra-numeros{display:flex;flex-direction:column;text-align:right;flex-shrink:0}.barra-numeros em{font-size:9px;font-style:normal;color:var(--cinza)}
+  .trilho{height:6px;border-radius:10px;background:#eaf0fa;overflow:hidden}.preenchimento{height:100%;border-radius:10px}
+  table{width:100%;border-collapse:collapse;table-layout:fixed}thead{display:table-header-group}th{text-align:left;background:#eef3f9;color:#53637a;text-transform:uppercase;letter-spacing:.5px;font-size:9px;padding:10px 9px}
+  td{padding:10px 9px;border-bottom:1px solid #e9edf4;vertical-align:top;overflow-wrap:anywhere;font-size:10.5px}
+  tbody tr:nth-child(even){background:#fafcff}.alinha-dir{text-align:right}.forte{font-weight:750;color:#14243b}.data{white-space:nowrap;color:var(--cinza)}.descricao{font-weight:550}
+  .total-linha td{background:#edf2ff;color:#2447ba;font-weight:800;border:none;text-transform:uppercase}
+  .grupo{margin:14px 0 20px;break-inside:avoid-page}.grupo-titulo{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:10px 12px;background:#f5f8fd;border:1px solid #e2e9f5;border-radius:7px 7px 0 0;font-size:11px}
+  .grupo-titulo>span:last-child{color:#53637a;font-size:10px;text-align:right}.grupo-titulo b{color:var(--texto)}.historico{border:1px solid #e2e9f5;border-top:0}
+  .conclusao{padding:13px 14px;background:#edf2ff;border:1px solid #d7e3ff;border-radius:8px;display:flex;align-items:center;justify-content:space-between;gap:14px}
+  .conclusao span{font-size:11px;font-weight:750;color:#2447ba}.conclusao strong{font-size:18px;color:#173baf}
+  .rodape{margin-top:25px;padding-top:12px;border-top:1px solid var(--borda);color:#8a98ad;font-size:9px;display:flex;justify-content:space-between;gap:10px}
+  @page{size:A4 portrait;margin:13mm 12mm}
+  @media print{html,body{background:white;padding:0!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}.documento{max-width:none;min-height:0;padding:0;box-shadow:none;border-radius:0}.cards,.cabecalho,.secao-cabecalho,.grafico,.conclusao{break-inside:avoid-page}tr{break-inside:avoid-page}}
+  @media(max-width:640px){body{padding:0;background:#fff}.documento{box-shadow:none;min-height:0;padding:20px 15px}.cabecalho{flex-direction:column;gap:9px}.emissao{text-align:left}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.cards .card:first-child{grid-column:span 2}.grafico{grid-template-columns:1fr}.barras{grid-template-columns:1fr}.card strong{font-size:17px}.grupo-titulo{flex-wrap:wrap}.data{white-space:normal}td,th{padding:8px 6px}h1{font-size:23px}}
+</style></head><body><article class="documento"><div class="linha-topo"></div>
+<header class="cabecalho"><div><div class="kicker">Controle financeiro · ${escaparHtml(tituloPeriodo)}</div><h1>Relatório de despesas</h1>
+<p class="descricao-topo">${escaparHtml(empresaAtiva?.nome || 'SD Plásticos')} · Demonstrativo de gastos do período</p></div>
 <div class="emissao">EMITIDO EM<strong>${escaparHtml(new Date().toLocaleString('pt-BR'))}</strong></div></header>
-<div class="filtros">${resumoFiltros.map(x => `<span>${escaparHtml(x)}</span>`).join('')}</div>
-<div class="resumo">
-<div class="indicador destaque"><small>Total de despesas</small><strong>${escaparHtml(MOEDA.format(total))}</strong></div>
-<div class="indicador"><small>Quantidade de lançamentos</small><strong>${filtrados.length}</strong></div>
-<div class="indicador"><small>Maior categoria</small><strong style="font-size:14px;white-space:normal">${escaparHtml(maiorCategoria?.nome || '—')}</strong></div>
-</div>
-<section class="secao"><div class="secao-titulo"><h2>Distribuição por categoria</h2><p>Participação de cada categoria no total de despesas</p></div>
-<div class="grafico"><div class="rosca" style="background:${fundoRosca}"><div class="rosca-centro"><small>Total</small><strong>${escaparHtml(MOEDA.format(total))}</strong></div></div><div>${linhasGrafico}</div></div></section>
-<section class="secao"><div class="secao-titulo"><h2>Histórico de despesas</h2><p>${filtrados.length} lançamentos · ordem mais recente primeiro</p></div>
-<table><colgroup><col style="width:5%"><col style="width:15%"><col style="width:39%"><col style="width:24%"><col style="width:17%"></colgroup>
-<thead><tr><th>Nº</th><th>Data</th><th>Descrição</th><th>Categoria</th><th class="valor">Valor</th></tr></thead>
-<tbody>${linhasRelatorio}</tbody>
-<tfoot><tr><td colspan="4">TOTAL NO PERÍODO</td><td class="valor">${escaparHtml(MOEDA.format(total))}</td></tr></tfoot></table></section>
-<footer class="rodape"><span>Os valores são agrupados pela data da despesa.</span><span>Estoque Fácil • SD Plásticos</span></footer>
-</main></body></html>`
-    janela.document.open()
-    janela.document.write(conteudo)
-    janela.document.close()
-    janela.focus()
+<div class="filtros">${filtros.map(x => `<span>${escaparHtml(x)}</span>`).join('')}</div>
+<div class="cards"><div class="card destaque"><small>Total de despesas</small><strong>${escaparHtml(MOEDA.format(total))}</strong></div>
+<div class="card"><small>Lançamentos</small><strong>${NUMERO.format(numeroTotal)}</strong></div>
+<div class="card"><small>Maior categoria</small><strong class="menor">${escaparHtml(maiorCategoria?.nome || '—')}</strong><small>${escaparHtml(MOEDA.format(maiorCategoria?.valor || 0))}</small></div></div>
+<section class="secao"><div class="secao-cabecalho"><h2>Para onde foram os recursos</h2><p>Distribuição das despesas por categoria</p></div>
+<div class="grafico"><div class="rosca" style="background:${rosca}"><div class="rosca-centro"><small>Total</small><strong>${escaparHtml(MOEDA.format(total))}</strong></div></div><div class="barras">${barras}</div></div></section>
+<section class="secao"><div class="secao-cabecalho"><h2>Consolidado por categoria</h2><p>Quantidade de lançamentos, participação e valores</p></div>
+<table><colgroup><col style="width:43%"><col style="width:15%"><col style="width:17%"><col style="width:25%"></colgroup>
+<thead><tr><th>Categoria</th><th class="alinha-dir">Lançamentos</th><th class="alinha-dir">Participação</th><th class="alinha-dir">Total</th></tr></thead>
+<tbody>${resumoCategorias}</tbody><tfoot><tr class="total-linha"><td>Total geral</td><td class="alinha-dir">${NUMERO.format(numeroTotal)}</td><td class="alinha-dir">100%</td><td class="alinha-dir">${escaparHtml(MOEDA.format(total))}</td></tr></tfoot></table></section>
+<section class="secao"><div class="secao-cabecalho"><h2>Detalhamento das despesas</h2><p>Lançamentos agrupados por categoria, com datas e valores individuais</p></div>
+${historicoAgrupado}</section><div class="conclusao"><span>TOTAL DE DESPESAS NO PERÍODO</span><strong>${escaparHtml(MOEDA.format(total))}</strong></div>
+<footer class="rodape"><span>Valores organizados pela data de cada despesa. Categorias históricas preservadas.</span><span>Estoque Fácil · SD Plásticos</span></footer>
+</article></body></html>`
+    setHtmlRelatorio(conteudo)
+    setPreviaAberta(true)
+  }
+
+  function imprimirPrevia() {
+    const frame = previaRef.current
+    if (!frame?.contentWindow) return
+    frame.contentWindow.focus()
+    frame.contentWindow.print()
   }
 
   if (!sd) return <div className="rounded-2xl border border-slate-200 bg-white p-8 text-slate-700">O módulo Despesas está disponível somente para a SD Plásticos.</div>
@@ -459,7 +436,7 @@ export default function Despesas({ empresaAtiva }) {
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
           <div><h2 className="text-base font-bold">Lançamentos recentes</h2><p className="mt-1 text-xs text-slate-400">Despesas registradas no período</p></div>
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={imprimirRelatorio} disabled={carregando || !filtrados.length} title="Imprimir todos os lançamentos filtrados" className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"><Icone nome="imprimir" tamanho={17}/> Imprimir relatório</button>
+            <button type="button" onClick={imprimirRelatorio} disabled={carregando || !filtrados.length} title="Imprimir todos os lançamentos filtrados" className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"><Icone nome="imprimir" tamanho={17}/> Visualizar relatório</button>
             <button type="button" onClick={() => setFiltrar(v => !v)} aria-expanded={filtrar} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold hover:bg-slate-50"><Icone nome="filtro" tamanho={17}/> Filtrar</button>
           </div>
         </div>
@@ -482,6 +459,30 @@ export default function Despesas({ empresaAtiva }) {
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-5 py-4 text-xs text-slate-500"><span>{NUMERO.format(filtrados.length)} lançamentos · página {paginaAtual} de {paginas}</span><div className="flex gap-2"><button className="rounded-lg border border-slate-200 px-3 py-2 disabled:opacity-30" disabled={paginaAtual <= 1} onClick={() => setPagina(p => Math.max(1, p - 1))}>Anterior</button><button className="rounded-lg border border-slate-200 px-3 py-2 disabled:opacity-30" disabled={paginaAtual >= paginas} onClick={() => setPagina(p => Math.min(paginas, p + 1))}>Próxima</button></div></div>
       </Card>
+
+      {previaAberta && (
+        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-slate-950/70 p-0 sm:p-4" role="presentation" onMouseDown={e => { if (e.target === e.currentTarget) setPreviaAberta(false) }}>
+          <section role="dialog" aria-modal="true" aria-label="Prévia do relatório de despesas" className="flex h-[100dvh] w-full max-w-[1250px] flex-col overflow-hidden bg-white shadow-2xl sm:h-[94dvh] sm:rounded-2xl">
+            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-4 sm:px-6">
+              <div className="min-w-0"><h2 className="text-base font-extrabold text-slate-900 sm:text-lg">Relatório de despesas</h2><p className="mt-1 text-xs text-slate-500">SD Plásticos · Prévia do documento A4</p></div>
+              <button type="button" aria-label="Fechar prévia" onClick={() => setPreviaAberta(false)} className="rounded-lg border border-slate-200 p-2 hover:bg-slate-50"><Icone nome="fechar" tamanho={18}/></button>
+            </header>
+            <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+              <aside className="shrink-0 border-b border-slate-200 bg-white p-4 lg:w-64 lg:border-b-0 lg:border-r lg:p-6">
+                <p className="text-[10px] font-extrabold uppercase tracking-widest text-blue-600">Pronto para conferir</p>
+                <p className="mt-2 text-sm font-bold text-slate-900">Seu relatório, bem apresentado.</p>
+                <p className="mt-2 hidden text-xs leading-relaxed text-slate-500 lg:block">Indicadores, distribuição por categoria, consolidado e detalhamento de todos os lançamentos filtrados.</p>
+                <div className="mt-3 flex flex-wrap gap-2 text-[10px] text-slate-600"><span className="rounded bg-slate-100 px-2 py-1">A4 vertical</span><span className="rounded bg-slate-100 px-2 py-1">Dados reais</span></div>
+                <button type="button" onClick={imprimirPrevia} className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white hover:bg-blue-700"><Icone nome="imprimir" tamanho={17}/> Imprimir / Salvar PDF</button>
+                <p className="mt-2 hidden text-[11px] leading-relaxed text-slate-500 lg:block">Para gerar o PDF, selecione “Salvar como PDF” no diálogo de impressão do navegador.</p>
+              </aside>
+              <div className="min-h-0 flex-1 bg-slate-100 p-2 sm:p-4 lg:p-5">
+                <iframe ref={previaRef} title="Documento de despesas para impressão" srcDoc={htmlRelatorio} className="h-full min-h-[420px] w-full rounded-lg border border-slate-200 bg-white" />
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
 
       {modal && <div className="fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto bg-slate-900/50 p-3 sm:p-6" onMouseDown={e => { if (e.target === e.currentTarget && !salvando) setModal(false) }}>
         <div role="dialog" aria-modal="true" aria-label={editandoId ? 'Editar despesa' : 'Nova despesa'} className="my-auto w-full max-w-xl rounded-2xl bg-white p-5 shadow-2xl sm:p-7">
