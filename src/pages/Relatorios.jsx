@@ -182,6 +182,7 @@ function RelatoriosConteudo({ empresaAtiva }) {
         { valor: 'fecha_molde', nome: 'Fecha Molde' },
         { valor: 'full_fecha_molde', nome: 'Full da Fecha Molde', pai: 'fecha_molde' },
         { valor: 'shopee', nome: 'Shopee' },
+        { valor: 'lojistas', nome: 'Lojistas' },
       ]
     : [
         { valor: 'mercado_livre', nome: 'Mercado Livre' },
@@ -263,6 +264,8 @@ function RelatoriosConteudo({ empresaAtiva }) {
           id,
           produto_id,
           quantidade,
+          data_movimentacao,
+          nome_lojista,
           canal_venda,
           valor_unitario,
           produtos!movimentacoes_produto_id_fkey (
@@ -323,6 +326,8 @@ function RelatoriosConteudo({ empresaAtiva }) {
         valorTotal: Number(venda.quantidade || 0) *
           Number(venda.valor_unitario ?? venda.produtos?.valor_unitario ?? 0),
         canalVenda: venda.canal_venda || '',
+        nomeLojista: venda.nome_lojista || '',
+        data: venda.data_movimentacao,
       }))
 
     // As despesas seguem o mesmo intervalo de datas, mas não os filtros de produto/canal:
@@ -559,7 +564,7 @@ function RelatoriosConteudo({ empresaAtiva }) {
         (a, b) => b.quantidade - a.quantidade
       ),
     }))
-    .sort((a, b) => b.total - a.total)
+    .sort((a, b) => b.total - a.total || a.canal.localeCompare(b.canal, 'pt-BR'))
 
   // Detalhamento por canal específico: não é somado novamente ao consolidado.
   const detalhesCanaisDega = empresaEhDega
@@ -569,7 +574,7 @@ function RelatoriosConteudo({ empresaAtiva }) {
         grupos[chave].total += venda.quantidade
         grupos[chave].movimentacoes += 1
         return grupos
-      }, {})).sort((a, b) => b.total - a.total)
+      }, {})).sort((a, b) => b.total - a.total || a.nome.localeCompare(b.nome, 'pt-BR'))
     : []
 
   const formatarQuantidade = (valor) => Number(valor || 0).toLocaleString('pt-BR')
@@ -583,6 +588,12 @@ function RelatoriosConteudo({ empresaAtiva }) {
     percentual: totalUnidadesCanais ? (canal.total / totalUnidadesCanais) * 100 : 0,
     cor: coresCanais[index % coresCanais.length],
   }))
+
+  // Mesma lista usada no painel e no documento PDF. Respeita período e produto filtrados.
+  const vendasLojistas = empresaEhDega
+    ? vendasDetalhadas.filter((venda) => venda.canalVenda === 'lojistas')
+      .sort((a, b) => String(b.data).localeCompare(String(a.data)))
+    : []
 
   // O documento é HTML/CSS A4: a visualização e o PDF impresso usam o MESMO layout.
   // Os dados são os mesmos do painel, sem consultas adicionais ou dados de exemplo.
@@ -708,10 +719,16 @@ function RelatoriosConteudo({ empresaAtiva }) {
       <table><thead><tr><th>Canal de venda</th><th class="right">Movimentações</th><th class="right">Unidades</th>${empresaEhDega ? '' : '<th class="right">Vendas</th>'}</tr></thead>
       <tbody>${canaisTabela || `<tr><td colspan="${colunasCanais}" class="empty">Nenhuma venda neste período</td></tr>`}</tbody>
       <tfoot><tr><td>TOTAL DAS VENDAS</td><td class="right">${escapar(numero(totalMovimentacoesCanais))}</td><td class="right">${escapar(numero(totalUnidadesCanais))}</td>${empresaEhDega ? '' : `<td class="right">${escapar(dinheiro(totalValorVendido))}</td>`}</tr></tfoot></table></div>
-      ${detalhamentoDega}
       <div class="section"><h3>Produtos com saídas no período</h3><p class="subtitle">Ranking por quantidade · ${escapar(numero(rankingProdutosVendidos.length))} produto(s).</p>
       <table><thead><tr><th>Pos.</th><th>Produto</th><th class="right">Unidades</th>${empresaEhDega ? '' : '<th class="right">Vendas</th>'}</tr></thead>
       <tbody>${ranking || `<tr><td colspan="${colunasCanais}" class="empty">Nenhuma saída encontrada</td></tr>`}</tbody></table></div>
+      ${empresaEhDega && (!canalSelecionado || canalSelecionado === 'lojistas') ? `<div class="section sub-section">
+        <h3>Lojistas — detalhamento das vendas</h3>
+        <p class="subtitle">Relação das saídas registradas para lojistas no período, por nome e produto. Somente quantidades, sem valores financeiros.</p>
+        <table><thead><tr><th>Data</th><th>Nome</th><th>Item</th><th class="right">Quantidade</th></tr></thead>
+        <tbody>${vendasLojistas.map(v => `<tr><td class="nowrap">${escapar(formatarDataBrasil(v.data))}</td><td>${escapar(v.nomeLojista || 'Não informado')}</td><td>${escapar(v.produto)}</td><td class="right strong">${escapar(numero(v.quantidade))}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">Nenhuma saída para lojistas neste período</td></tr>'}</tbody>
+        <tfoot><tr><td colspan="3">TOTAL DE LOJISTAS</td><td class="right">${escapar(numero(vendasLojistas.reduce((soma, v) => soma + v.quantidade, 0)))}</td></tr></tfoot></table>
+      </div>` : ''}
       ${financeiro}${receitasTabela}
       <div class="footer"><span>${escapar(empresaAtiva?.nome || 'Empresa')} · Relatório gerado pelo Estoque Fácil</span><span>Período: ${escapar(gerarTextoPeriodo())}</span></div>
       </main></body></html>`
@@ -1047,6 +1064,37 @@ function RelatoriosConteudo({ empresaAtiva }) {
             </div>
           )}
         </div>
+
+      {empresaEhDega && (!canalSelecionado || canalSelecionado === 'lojistas') && (
+        <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div className="border-b border-slate-100 px-5 py-5 sm:px-6">
+            <h3 className="text-base font-extrabold text-slate-900">Lojistas — detalhamento das saídas</h3>
+            <p className="mt-1 text-xs text-slate-500">Data, nome do lojista, produto e quantidade. Os registros seguem os filtros aplicados e também aparecem no PDF.</p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[560px] text-left text-sm">
+              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <tr><th className="px-5 py-3">Data</th><th className="px-5 py-3">Nome</th><th className="px-5 py-3">Item</th><th className="px-5 py-3 text-right">Quantidade</th></tr>
+              </thead>
+              <tbody>
+                {vendasLojistas.map((venda, indice) => (
+                  <tr key={`${venda.produtoId}-${venda.data}-${indice}`} className="border-t border-slate-100">
+                    <td className="whitespace-nowrap px-5 py-3 text-slate-600">{formatarDataBrasil(venda.data)}</td>
+                    <td className="px-5 py-3 font-semibold text-slate-800">{venda.nomeLojista || 'Não informado'}</td>
+                    <td className="px-5 py-3 text-slate-600">{venda.produto}</td>
+                    <td className="px-5 py-3 text-right font-semibold text-slate-800">{formatarQuantidade(venda.quantidade)}</td>
+                  </tr>
+                ))}
+                {!vendasLojistas.length && <tr><td colSpan={4} className="px-5 py-8 text-center text-slate-500">Nenhuma saída para lojistas no período.</td></tr>}
+              </tbody>
+              <tfoot className="bg-blue-50 text-blue-800"><tr>
+                <td colSpan={3} className="px-5 py-3 font-bold">Total de Lojistas</td>
+                <td className="px-5 py-3 text-right font-extrabold">{formatarQuantidade(vendasLojistas.reduce((total, v) => total + v.quantidade, 0))}</td>
+              </tr></tfoot>
+            </table>
+          </div>
+        </div>
+      )}
 
       {visualizarRelatorio && (
         <div className="efr-preview-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setVisualizarRelatorio(false) }}>

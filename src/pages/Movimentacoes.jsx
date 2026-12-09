@@ -38,6 +38,8 @@ import { supabase } from '../services/supabase'
     empresaUsaCanalVenda,
     listaPagina,
     precosHistoricoRecente,
+    nomesLojistasRecentes,
+    empresaEhDega,
     dataLegivel,
     formatarNumero,
     formatarCanalVenda,
@@ -47,7 +49,7 @@ import { supabase } from '../services/supabase'
   }) {
     return (
       <div className="overflow-x-auto">
-        <table className={`w-full ${empresaEhSdPlasticos ? 'min-w-[900px]' : 'min-w-[720px]'} border-collapse text-left text-sm`}>
+        <table className={`w-full ${empresaEhSdPlasticos ? 'min-w-[900px]' : 'min-w-[820px]'} border-collapse text-left text-sm`}>
           <thead className="border-y border-slate-100 bg-slate-50/80">
             <tr className="text-[10px] uppercase tracking-wider text-slate-400">
               <th className="px-5 py-3">Data</th>
@@ -55,6 +57,7 @@ import { supabase } from '../services/supabase'
               <th className="px-5 py-3">Tipo</th>
               <th className="px-5 py-3">Quantidade</th>
               {empresaUsaCanalVenda && <th className="px-5 py-3">Canal</th>}
+              {empresaEhDega && <th className="px-5 py-3">Nome (lojista)</th>}
               {empresaEhSdPlasticos && <th className="px-5 py-3">Valor unitário</th>}
               <th className="px-5 py-3">Observação</th>
               <th className="px-5 py-3">Ações</th>
@@ -74,6 +77,7 @@ import { supabase } from '../services/supabase'
                   {empresaUsaCanalVenda && (
                     <td className="px-5 py-3 text-slate-600">{movimentacao.tipo === 'saida' ? formatarCanalVenda(movimentacao.canalVenda) : '—'}</td>
                   )}
+                  {empresaEhDega && <td className="px-5 py-3 text-slate-600">{movimentacao.canalVenda === 'lojistas' ? (movimentacao.nomeLojista ?? movimentacao.nome_lojista ?? nomesLojistasRecentes[movimentacao.id] ?? '—') : '—'}</td>}
                   {empresaEhSdPlasticos && (
                     <td className="whitespace-nowrap px-5 py-3 font-semibold text-slate-700" title={!temValor && movimentacao.tipo === 'saida' ? 'Preço histórico não registrado' : undefined}>
                       {temValor ? formatarPrecoUnitario(valorRegistrado) : '—'}
@@ -277,6 +281,7 @@ function Movimentacoes({
 
   const [historicoCompleto, setHistoricoCompleto] = useState([])
   const [consultaPrecosRecentes, setConsultaPrecosRecentes] = useState({ chave: null, dados: {} })
+  const [consultaNomesLojistas, setConsultaNomesLojistas] = useState({ chave: null, dados: {} })
   const [carregandoHistoricoCompleto, setCarregandoHistoricoCompleto] =
     useState(false)
   const [historicoBuscado, setHistoricoBuscado] = useState(false)
@@ -290,6 +295,7 @@ function Movimentacoes({
     data: new Date().toISOString().split('T')[0],
     quantidade: '',
     canalVenda: '',
+    nomeLojista: '',
     valorLiquidoVenda: '',
     observacao: '',
   })
@@ -306,6 +312,7 @@ function Movimentacoes({
     { valor: 'fecha_molde', nome: 'Fecha Molde', tipo: 'principal' },
     { valor: 'full_fecha_molde', nome: 'Full da Fecha Molde', pai: 'fecha_molde' },
     { valor: 'shopee', nome: 'Shopee', tipo: 'principal' },
+    { valor: 'lojistas', nome: 'Lojistas', tipo: 'principal' },
   ]
 
   const canaisVendaSdPlasticos = [
@@ -422,6 +429,29 @@ function Movimentacoes({
     return () => { ativo = false }
   }, [empresaAtiva?.id, empresaEhSdPlasticos, idsRecentes, chavePrecosRecentes])
 
+  const chaveNomesLojistas = `${empresaAtiva?.id || ''}:${idsRecentes}`
+  const nomesLojistasRecentes = consultaNomesLojistas.chave === chaveNomesLojistas
+    ? consultaNomesLojistas.dados : {}
+
+  // O Dashboard pode não trazer o novo campo: completa os nomes das linhas recentes.
+  useEffect(() => {
+    let ativo = true
+    if (!empresaEhDega || !empresaAtiva?.id || !idsRecentes) return () => { ativo = false }
+    async function consultarNomes() {
+      const { data, error } = await supabase.from('movimentacoes')
+        .select('id,nome_lojista').eq('empresa_id', empresaAtiva.id)
+        .in('id', idsRecentes.split(','))
+      if (!ativo) return
+      if (error) { console.error('Erro ao carregar nomes de lojistas:', error); return }
+      setConsultaNomesLojistas({
+        chave: chaveNomesLojistas,
+        dados: Object.fromEntries((data || []).map((item) => [item.id, item.nome_lojista || ''])),
+      })
+    }
+    consultarNomes()
+    return () => { ativo = false }
+  }, [empresaAtiva?.id, empresaEhDega, idsRecentes, chaveNomesLojistas])
+
   const produtoSelecionado = produtos.find(
     (produto) => produto.id === novaMovimentacao.produtoId
   )
@@ -481,7 +511,9 @@ function Movimentacoes({
       ...movimentacaoAtual,
       [campo]: valor,
       ...(campo === 'tipo' && valor === 'entrada'
-        ? { canalVenda: '' }
+        ? { canalVenda: '', nomeLojista: '' }
+        : campo === 'canalVenda' && valor !== 'lojistas'
+          ? { nomeLojista: '' }
         : {}),
     }))
   }
@@ -507,6 +539,7 @@ function Movimentacoes({
       quantidade: movimentacao.quantidade,
       data: movimentacao.data_movimentacao,
       canalVenda: movimentacao.canal_venda || '',
+      nomeLojista: movimentacao.nome_lojista || '',
       valorUnitario: movimentacao.valor_unitario ?? null,
       observacao: movimentacao.observacao || '',
       criadaEm: movimentacao.criada_em,
@@ -672,6 +705,10 @@ function Movimentacoes({
       alert('Informe o valor líquido TOTAL da venda, com até duas casas decimais.')
       return
     }
+    if (empresaEhDega && novaMovimentacao.tipo === 'saida' && novaMovimentacao.canalVenda === 'lojistas' && !novaMovimentacao.nomeLojista.trim()) {
+      alert('Informe o nome do lojista.')
+      return
+    }
     setSalvando(true)
 
     const movimentacaoParaSalvar = {
@@ -685,6 +722,8 @@ function Movimentacoes({
         empresaUsaCanalVenda && novaMovimentacao.tipo === 'saida'
           ? novaMovimentacao.canalVenda || null
           : null,
+      nome_lojista: empresaEhDega && novaMovimentacao.tipo === 'saida' && novaMovimentacao.canalVenda === 'lojistas'
+        ? novaMovimentacao.nomeLojista.trim() : null,
       observacao: novaMovimentacao.observacao.trim() || null,
       valor_unitario: mostrarPreco ? precoEfetivo : null,
     }
@@ -721,6 +760,7 @@ function Movimentacoes({
       data: new Date().toISOString().split('T')[0],
       quantidade: '',
       canalVenda: '',
+      nomeLojista: '',
       valorLiquidoVenda: '',
       observacao: '',
     })
@@ -810,6 +850,11 @@ function Movimentacoes({
           <div><label className={rotulo}>Produto</label>{empresaEhSdPlasticos && !arquivamentoPronto && <p role="alert" className="mt-2 text-xs text-amber-700">Verificando produtos arquivados. Novos lançamentos estão temporariamente bloqueados.</p>}<div className="relative"><div className="pointer-events-none absolute left-3 top-[22px] text-slate-400"><Icone nome="caixa" size={18}/></div><input type="text" autoComplete="off" value={buscaProdutoMovimentacao} onChange={event => {setBuscaProdutoMovimentacao(event.target.value); atualizarCampo('produtoId',''); setMostrarSugestoesProduto(true)}} onFocus={()=>setMostrarSugestoesProduto(true)} placeholder="Selecione ou busque um produto" className={`${campo} pl-10 pr-10`}/><div className="pointer-events-none absolute right-3 top-[22px] text-slate-400"><Icone nome="chevron" size={17}/></div>{mostrarSugestoesProduto && <div className="absolute z-30 mt-1 max-h-64 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg">{produtosFiltradosMovimentacao.length ? produtosFiltradosMovimentacao.map(produto=><button type="button" key={produto.id} onClick={()=>selecionarProduto(produto)} className="w-full border-b border-slate-100 p-3 text-left last:border-0 hover:bg-blue-50"><p className="text-sm font-semibold text-slate-800">{produto.nome}</p><p className="text-xs text-slate-400">{produto.codigo || ''} · Estoque: {formatarNumero(produto.estoqueAtual)}</p></button>) : <p className="p-4 text-sm text-slate-500">Nenhum produto encontrado.</p>}</div>}</div></div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><div><label className={rotulo}>Quantidade</label><div className="relative"><input type="number" min="1" step="1" required value={novaMovimentacao.quantidade} onChange={event=>atualizarCampo('quantidade',event.target.value)} placeholder="0" className={`${campo} pr-12`}/><span className="pointer-events-none absolute right-4 top-[22px] text-xs text-slate-400">un.</span></div></div><div><label className={rotulo}>Data da movimentação</label><input type="date" required value={novaMovimentacao.data} onChange={event=>atualizarCampo('data',event.target.value)} className={campo}/></div></div>
           {novaMovimentacao.tipo === 'saida' && <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">{empresaUsaCanalVenda && <div><label className={rotulo}>Canal de venda</label><div className="relative"><span className="pointer-events-none absolute left-3 top-[22px] text-slate-400"><Icone nome="carrinho" size={16}/></span><select value={novaMovimentacao.canalVenda} onChange={event=>atualizarCampo('canalVenda',event.target.value)} className={`${campo} pl-9`}><option value="">Sem canal</option>{canaisVenda.map(canal=><option key={canal.valor} value={canal.valor}>{canal.pai ? '↳ ' : ''}{canal.nome}</option>)}</select></div></div>}{empresaEhSdPlasticos && <div><label className={rotulo}>Valor líquido da venda (total) <span className="font-normal text-slate-400">Opcional</span></label><div className="relative"><span className="pointer-events-none absolute left-3 top-[22px] text-xs text-slate-400">R$</span><input type="text" inputMode="decimal" value={novaMovimentacao.valorLiquidoVenda} onChange={event=>atualizarCampo('valorLiquidoVenda',event.target.value)} placeholder={quantidadeInformada > 0 ? (quantidadeInformada * precoPadrao).toFixed(2).replace('.', ',') : '0,00'} className={`${campo} pl-10`}/></div><p className="mt-1 text-[11px] text-slate-400">Informe o total líquido recebido; o preço por peça será calculado automaticamente. Vazio usa o preço padrão do produto.</p></div>}</div>}
+          {empresaEhDega && novaMovimentacao.tipo === 'saida' && novaMovimentacao.canalVenda === 'lojistas' && (
+            <div><label className={rotulo} htmlFor="nome-lojista">Nome do lojista <span className="text-rose-600">*</span></label>
+              <input id="nome-lojista" required maxLength={150} autoComplete="organization" value={novaMovimentacao.nomeLojista} onChange={event => atualizarCampo('nomeLojista', event.target.value)} placeholder="Nome do lojista ou estabelecimento" className={campo} />
+            </div>
+          )}
           <div><label className={rotulo}>Observação <span className="font-normal text-slate-400">Opcional</span></label><textarea rows={3} value={novaMovimentacao.observacao} onChange={event=>atualizarCampo('observacao',event.target.value)} placeholder="Adicione informações relevantes para esta movimentação..." className={`${campo} resize-y`}/></div>
           {saidaMaiorQueEstoque && <p className="rounded-xl bg-rose-50 p-3 text-xs font-semibold text-rose-700">A quantidade informada supera o estoque disponível.</p>}
           <button type="submit" disabled={salvando || saidaMaiorQueEstoque || !arquivamentoPronto} className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white shadow-md shadow-blue-100 transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"><Icone nome="check" size={18}/>{salvando ? 'Salvando…' : `Confirmar ${novaMovimentacao.tipo}`}</button>
@@ -820,7 +865,7 @@ function Movimentacoes({
     <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"><div className="flex flex-wrap items-center justify-between gap-3 px-5 py-5 lg:px-6"><div><h3 className="text-base font-bold text-slate-900">Histórico de movimentações</h3><p className="mt-1 text-xs text-slate-400">Acompanhe e filtre todas as operações</p></div><button type="button" onClick={()=>setFiltrosAvancados(!filtrosAvancados)} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"><Icone nome="filtro" size={15}/>Filtros avançados</button></div>
       <div className="flex flex-col gap-3 border-t border-slate-100 px-5 py-4 sm:flex-row lg:px-6"><div className="relative min-w-0 flex-1"><span className="pointer-events-none absolute left-3 top-3 text-slate-400"><Icone nome="busca" size={17}/></span><input value={buscaHistorico} onChange={event=>{setBuscaHistorico(event.target.value);setPaginaHistorico(1)}} placeholder="Buscar produto..." className="w-full rounded-xl border border-slate-200 py-2.5 pl-10 pr-3 text-sm outline-none focus:border-blue-500"/></div><select value={filtroTipo} onChange={event=>{setFiltroTipo(event.target.value);}} className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-700"><option value="">Todos os tipos</option><option value="entrada">Entradas</option><option value="saida">Saídas</option></select><button type="button" onClick={()=>{buscarHistoricoCompleto()}} disabled={carregandoHistoricoCompleto} className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{carregandoHistoricoCompleto ? 'Buscando…' : 'Buscar histórico'}</button></div>
       {filtrosAvancados && <div className="grid grid-cols-1 gap-3 border-t border-slate-100 bg-slate-50/50 px-5 py-4 sm:grid-cols-2 lg:grid-cols-5 lg:px-6"><select value={filtroProduto} onChange={event=>setFiltroProduto(event.target.value)} className={campo}><option value="">Todos os produtos</option>{produtos.map(produto=><option key={produto.id} value={produto.id}>{produto.nome}</option>)}</select>{empresaUsaCanalVenda && <select value={filtroCanalVenda} onChange={event=>setFiltroCanalVenda(event.target.value)} className={campo}><option value="">Todos os canais</option>{canaisVenda.map(canal=><option key={canal.valor} value={canal.valor}>{canal.pai ? '↳ ' : ''}{canal.nome}</option>)}<option value="__sem_canal__">Não informado</option></select>}<input type="date" aria-label="Data inicial" value={dataInicial} onChange={event=>setDataInicial(event.target.value)} className={campo}/><input type="date" aria-label="Data final" value={dataFinal} onChange={event=>setDataFinal(event.target.value)} className={campo}/><button type="button" onClick={limparFiltrosHistorico} className="mt-2 rounded-xl bg-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700">Limpar filtros</button>{filtroCanalVenda && filtroTipo === 'entrada' && <p className="col-span-full text-xs text-amber-700">Canais de venda se aplicam somente às saídas.</p>}</div>}
-      {(carregandoMovimentacoes || carregandoHistoricoCompleto) ? <p className="p-8 text-center text-sm text-slate-500">Carregando movimentações…</p> : <HistoricoTabela empresaEhSdPlasticos={empresaEhSdPlasticos} empresaUsaCanalVenda={empresaUsaCanalVenda} listaPagina={listaPagina} precosHistoricoRecente={precosHistoricoRecente} dataLegivel={dataLegivel} formatarNumero={formatarNumero} formatarCanalVenda={formatarCanalVenda} formatarPrecoUnitario={formatarPrecoUnitario} estornandoId={estornandoId} onEstornar={estornarMovimentacao}/>}
+      {(carregandoMovimentacoes || carregandoHistoricoCompleto) ? <p className="p-8 text-center text-sm text-slate-500">Carregando movimentações…</p> : <HistoricoTabela empresaEhSdPlasticos={empresaEhSdPlasticos} empresaUsaCanalVenda={empresaUsaCanalVenda} listaPagina={listaPagina} precosHistoricoRecente={precosHistoricoRecente} nomesLojistasRecentes={nomesLojistasRecentes} empresaEhDega={empresaEhDega} dataLegivel={dataLegivel} formatarNumero={formatarNumero} formatarCanalVenda={formatarCanalVenda} formatarPrecoUnitario={formatarPrecoUnitario} estornandoId={estornandoId} onEstornar={estornarMovimentacao}/>}
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-5 py-4 lg:px-6"><p className="text-xs text-slate-400">{historicoBuscado ? `Exibindo até 100 registros da busca · ${historicoFiltrado.length} carregados` : `Últimas ${historicoFiltrado.length} movimentações · use Buscar histórico para mais registros`}</p><div className="flex items-center gap-1"><button type="button" disabled={paginaAtual <= 1} onClick={()=>setPaginaHistorico(paginaAtual-1)} className="rounded-lg border border-slate-200 p-2 disabled:opacity-40"><Icone nome="esquerda" size={16}/></button>{Array.from({length: Math.min(paginas,5)},(_,i)=>i+1).map(pagina=><button key={pagina} type="button" onClick={()=>setPaginaHistorico(pagina)} className={`h-8 w-8 rounded-lg text-xs font-semibold ${pagina === paginaAtual ? 'bg-blue-600 text-white' : 'text-slate-500 hover:bg-slate-100'}`}>{pagina}</button>)}<button type="button" disabled={paginaAtual >= paginas} onClick={()=>setPaginaHistorico(paginaAtual+1)} className="rounded-lg border border-slate-200 p-2 disabled:opacity-40"><Icone nome="direita" size={16}/></button></div></div>
     </div>
     </>}

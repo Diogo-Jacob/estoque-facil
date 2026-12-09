@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { supabase } from '../services/supabase'
 
 const EMPRESA_SD = 'b7360df7-24af-4372-a7fb-5919d7a55b3e'
@@ -16,14 +17,72 @@ function StatusProduto({ produto }) {
   return <span className="efp-status efp-normal"><i />Normal</span>
 }
 
-function MenuAcoes({ produto, menuAbertoProdutoId, onAlternarMenu, onEditar, onAlterarStatus, onArquivar, empresaSd, arquivado, ocupada }) {
+function MenuAcoes({ produto, menuAbertoProdutoId, onAlternarMenu, onEditar, onAlterarStatus, onArquivar, onExcluir, empresaSd, empresaDega, arquivado, ocupada }) {
+  const botaoRef = useRef(null)
+  const popupRef = useRef(null)
+  const [posicao, setPosicao] = useState(null)
+  const aberto = menuAbertoProdutoId === produto.id
+
+  // O menu é desenhado fora da tabela, evitando cortes pelo overflow horizontal.
+  useLayoutEffect(() => {
+    if (!aberto) return
+    const atualizarPosicao = () => {
+      const botao = botaoRef.current
+      if (!botao) return
+      const retangulo = botao.getBoundingClientRect()
+      // A versão desktop e a versão mobile existem no DOM; só abre na visível.
+      if (!retangulo.width || !retangulo.height) {
+        setPosicao(null)
+        return
+      }
+      const largura = 216
+      const alturaEstimada = 156
+      const esquerda = Math.max(10, Math.min(window.innerWidth - largura - 10, retangulo.right - largura))
+      const abrirAcima = window.innerHeight - retangulo.bottom < alturaEstimada + 14 && retangulo.top > alturaEstimada + 14
+      const topo = abrirAcima ? Math.max(8, retangulo.top - alturaEstimada - 6) : retangulo.bottom + 6
+      setPosicao({ top: topo, left: esquerda })
+    }
+    atualizarPosicao()
+    window.addEventListener('resize', atualizarPosicao)
+    window.addEventListener('scroll', atualizarPosicao, true)
+    return () => {
+      window.removeEventListener('resize', atualizarPosicao)
+      window.removeEventListener('scroll', atualizarPosicao, true)
+    }
+  }, [aberto])
+
+  useEffect(() => {
+    if (!aberto || !posicao) return
+    const fecharAoClicarFora = (evento) => {
+      if (botaoRef.current?.contains(evento.target) || popupRef.current?.contains(evento.target)) return
+      onAlternarMenu(produto.id)
+    }
+    const fecharEsc = (evento) => {
+      if (evento.key === 'Escape') onAlternarMenu(produto.id)
+    }
+    document.addEventListener('pointerdown', fecharAoClicarFora)
+    document.addEventListener('keydown', fecharEsc)
+    return () => {
+      document.removeEventListener('pointerdown', fecharAoClicarFora)
+      document.removeEventListener('keydown', fecharEsc)
+    }
+  }, [aberto, posicao, onAlternarMenu, produto.id])
+
   return <div className="efp-menu-anchor">
-    <button type="button" className="efp-more" aria-label={`Opções de ${produto.nome}`} onClick={() => onAlternarMenu(produto.id)}>•••</button>
-    {menuAbertoProdutoId === produto.id && <div className="efp-dropdown efp-action-dropdown">
-      <button type="button" onClick={() => onEditar(produto)} disabled={ocupada || arquivado}>Editar produto</button>
-      <button type="button" onClick={() => onAlterarStatus(produto, !produto.ativo)} disabled={ocupada || arquivado}>{produto.ativo ? 'Inativar produto' : 'Reativar produto'}</button>
-      {empresaSd && <button type="button" disabled={ocupada} onClick={() => onArquivar(produto, !arquivado)}>{arquivado ? 'Restaurar produto' : 'Arquivar produto'}</button>}
-    </div>}
+    <button ref={botaoRef} type="button" className="efp-more" aria-label={`Opções de ${produto.nome}`} aria-haspopup="menu" aria-expanded={aberto} onClick={() => onAlternarMenu(produto.id)}>•••</button>
+    {aberto && posicao && createPortal(
+      <div className={document.querySelector('.ef-dark') ? 'ef-dark' : ''}>
+        <div className="efp">
+          <div ref={popupRef} className="efp-dropdown efp-action-dropdown" role="menu" aria-label={`Ações de ${produto.nome}`}
+            style={{ position: 'fixed', zIndex: 99999, top: posicao.top, left: posicao.left, width: 216, minWidth: 216, display: 'flex', flexDirection: 'column', boxSizing: 'border-box', maxHeight: 'min(270px, 80vh)', overflowY: 'auto' }}>
+            <button type="button" role="menuitem" onClick={() => onEditar(produto)} disabled={ocupada || arquivado}>Editar produto</button>
+            <button type="button" role="menuitem" onClick={() => onAlterarStatus(produto, !produto.ativo)} disabled={ocupada || arquivado}>{produto.ativo ? 'Inativar produto' : 'Reativar produto'}</button>
+            {empresaSd && <button type="button" role="menuitem" disabled={ocupada} onClick={() => onArquivar(produto, !arquivado)}>{arquivado ? 'Restaurar produto' : 'Arquivar produto'}</button>}
+            {empresaDega && <button type="button" role="menuitem" disabled={ocupada} onClick={() => onExcluir(produto)} style={{ color: '#dc2626' }}>Excluir produto</button>}
+          </div>
+        </div>
+      </div>, document.body
+    )}
   </div>
 }
 
@@ -54,6 +113,9 @@ function Produtos({ produtos, setProdutos, empresaAtiva, carregandoProdutos }) {
   const historicoRequisicao = useRef(0)
   const composicaoRequisicao = useRef(0)
   const empresaSd = empresaAtiva?.id === EMPRESA_SD
+  const empresaDega = empresaAtiva?.id === 'b552d28a-6995-4e55-9574-ac581362a7ee'
+  const [excluindoProdutoId, setExcluindoProdutoId] = useState(null)
+  const [erroExclusao, setErroExclusao] = useState('')
   const [abaFormulario, setAbaFormulario] = useState('geral')
   const [formComposicao, setFormComposicao] = useState({ ...COMPOSICAO_VAZIA })
   const [insumos, setInsumos] = useState([])
@@ -121,6 +183,37 @@ function Produtos({ produtos, setProdutos, empresaAtiva, carregandoProdutos }) {
     }
     setMenuAbertoProdutoId(null)
     setOperandoArquivoId(null)
+  }
+
+  // Exclusão definitiva na DEGA, inclusive de produtos com estoque ou histórico.
+  // A RPC valida a empresa e executa todas as remoções numa única transação.
+  async function excluirProdutoDega(produto) {
+    if (!empresaDega || excluindoProdutoId !== null) return
+    const confirmado = window.confirm(
+      `EXCLUIR DEFINITIVAMENTE O PRODUTO?\n\n` +
+      `Produto: ${produto.nome}\n\n` +
+      'Esta ação também apagará as movimentações e os registros vinculados ao produto, ' +
+      'mesmo que ele tenha estoque. Os relatórios históricos da DEGA poderão mudar.\n\n' +
+      'A exclusão NÃO PODE SER DESFEITA.\n\n' +
+      'Clique em OK para EXCLUIR ou Cancelar para manter o produto.'
+    )
+    if (!confirmado) return
+    setErroExclusao('')
+    setExcluindoProdutoId(produto.id)
+    try {
+      const { error } = await supabase.rpc('excluir_produto_dega', {
+        p_produto_id: produto.id,
+      })
+      if (error) throw error
+      setProdutos((anteriores) => anteriores.filter((item) => item.id !== produto.id))
+      setMenuAbertoProdutoId(null)
+      window.alert('Produto e registros vinculados excluídos definitivamente.')
+    } catch (erro) {
+      setErroExclusao(erro.message || 'Não foi possível excluir o produto.')
+      setMenuAbertoProdutoId(null)
+    } finally {
+      setExcluindoProdutoId(null)
+    }
   }
 
   const [formProduto, setFormProduto] = useState({
@@ -729,7 +822,7 @@ function Produtos({ produtos, setProdutos, empresaAtiva, carregandoProdutos }) {
     .efp .efp-more:hover{background:var(--pc-soft)}
     .efp .efp-menu-anchor{position:relative;display:inline-flex}
     .efp .efp-dropdown{position:absolute;right:0;top:32px;z-index:25;background:var(--pc-surface);border:1px solid var(--pc-border);box-shadow:0 10px 30px #0c1a3426;border-radius:9px;padding:5px;min-width:154px}
-    .efp .efp-dropdown button{width:100%;padding:10px;text-align:left;font-size:11px;color:var(--pc-text);border-radius:6px;white-space:nowrap}
+    .efp .efp-dropdown button{display:block;width:100%;flex:none;padding:10px;text-align:left;font-size:11px;color:var(--pc-text);border-radius:6px;white-space:nowrap}
     .efp .efp-dropdown button:hover{background:var(--pc-hover)}
     .efp .efp-empty{padding:42px;text-align:center;color:var(--pc-muted);font-size:13px}
     .efp .efp-mobile{display:none}
@@ -870,6 +963,7 @@ function Produtos({ produtos, setProdutos, empresaAtiva, carregandoProdutos }) {
           </span>
         </section>
       )}
+      {empresaDega && erroExclusao && <p role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{erroExclusao}</p>}
       {empresaSd && erroArquivamento && <p role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{erroArquivamento}</p>}
       {organizando && <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3" style={{background:'var(--pc-soft)',borderColor:'var(--pc-border)',color:'var(--pc-muted)'}}><span style={{fontSize:12,fontWeight:700}}>Ordenar visualização por:</span><select className="efp-select" value={ordenacao} onChange={e => setOrdenacao(e.target.value)}><option value="original">Ordem atual</option><option value="nome">Nome (A–Z)</option><option value="codigo">Código (A–Z)</option><option value="estoque">Menor estoque</option></select><span style={{fontSize:11}}>A ordenação é apenas visual e não altera o banco.</span></div>}
 
@@ -1209,7 +1303,7 @@ function Produtos({ produtos, setProdutos, empresaAtiva, carregandoProdutos }) {
                   <td>{numFormat(produto.estoqueMinimo)} un.</td>
                   <td>{empresaSd ? numPreco(produto.valorUnitario) : '—'}</td>
                   <td><StatusProduto produto={produto}/></td>
-                  <td><MenuAcoes produto={produto} menuAbertoProdutoId={menuAbertoProdutoId} onAlternarMenu={alternarMenuProduto} onEditar={abrirEdicao} onAlterarStatus={alterarStatusProduto} onArquivar={definirArquivamento} empresaSd={empresaSd} arquivado={idsArquivados.has(produto.id)} ocupada={operandoArquivoId !== null}/></td>
+                  <td><MenuAcoes produto={produto} menuAbertoProdutoId={menuAbertoProdutoId} onAlternarMenu={alternarMenuProduto} onEditar={abrirEdicao} onAlterarStatus={alterarStatusProduto} onArquivar={definirArquivamento} onExcluir={excluirProdutoDega} empresaSd={empresaSd} empresaDega={empresaDega} arquivado={idsArquivados.has(produto.id)} ocupada={operandoArquivoId !== null || excluindoProdutoId !== null}/></td>
                 </tr>
               )}
             </tbody>
@@ -1220,7 +1314,7 @@ function Produtos({ produtos, setProdutos, empresaAtiva, carregandoProdutos }) {
             <div key={produto.id} className="efp-mobile-card">
               <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8}}>
                 <div className="efp-namecell"><span className="efp-package">{iconePacote}</span><div><div className="efp-productname">{produto.nome}</div><div className="efp-productcode">{produto.codigo}{produto.emProducao ? ' · Em produção' : ''}</div></div></div>
-                <MenuAcoes produto={produto} menuAbertoProdutoId={menuAbertoProdutoId} onAlternarMenu={alternarMenuProduto} onEditar={abrirEdicao} onAlterarStatus={alterarStatusProduto} onArquivar={definirArquivamento} empresaSd={empresaSd} arquivado={idsArquivados.has(produto.id)} ocupada={operandoArquivoId !== null}/>
+                <MenuAcoes produto={produto} menuAbertoProdutoId={menuAbertoProdutoId} onAlternarMenu={alternarMenuProduto} onEditar={abrirEdicao} onAlterarStatus={alterarStatusProduto} onArquivar={definirArquivamento} onExcluir={excluirProdutoDega} empresaSd={empresaSd} empresaDega={empresaDega} arquivado={idsArquivados.has(produto.id)} ocupada={operandoArquivoId !== null || excluindoProdutoId !== null}/>
               </div>
               <div className="efp-mobile-grid"><div className="efp-mobile-metric"><small>Estoque</small><strong>{numFormat(produto.estoqueAtual)} un.</strong></div><div className="efp-mobile-metric"><small>Mínimo</small><strong>{numFormat(produto.estoqueMinimo)} un.</strong></div><div className="efp-mobile-metric"><small>Valor</small><strong>{empresaSd ? numPreco(produto.valorUnitario) : '—'}</strong></div></div>
               <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:10,marginTop:13}}><span style={{fontSize:11,color:'var(--pc-muted)'}}>{produto.categoria}</span><StatusProduto produto={produto}/></div>
